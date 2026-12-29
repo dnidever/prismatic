@@ -210,6 +210,8 @@ class Centerline:
         shape = np.broadcast(x, y).shape
         px = np.broadcast_to(x, shape).ravel()
         py = np.broadcast_to(y, shape).ravel()
+        if px.size == 0:
+            return np.zeros(shape), np.zeros(shape)
         if self._tree is None:
             self._tree_s, tx, ty = self.sample(0.5)
             self._tree = cKDTree(np.column_stack([tx, ty]))

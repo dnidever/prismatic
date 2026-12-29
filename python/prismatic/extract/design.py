@@ -1,0 +1,372 @@
+"""Columns of the linear extraction model.
+
+The image is modelled as
+
+    D(pixel) = sum_c  sum_j  x[c, j] * A[c, j](pixel)
+
+where each *component* c is a block of unknowns that belongs to one
+aperture: either its spectrum (flux samples along the trace) or its sky
+(a B-spline in s times Legendre polynomials in u, as in Kelson 2003).
+
+A component stores its design-matrix entries as sparse triplets
+(row = flat pixel index, col = local unknown index, val) and a position
+`pos` in [0, 1] (the fraction of the way along the aperture) for each
+unknown, which the solver uses to cut the problem into tiles.
+"""
+
+import numpy as np
+from scipy.interpolate import BSpline
+from numpy.polynomial import legendre
+
+__all__ = ['Component', 'flux_component', 'sky_component']
+
+
+class Component:
+    """A block of unknowns of the linear model.
+
+    Attributes
+    ----------
+    aperture : int
+       Position of the aperture in its ApertureSet.
+    kind : str
+       'flux' or 'sky'.
+    n : int
+       Number of unknowns.
+    rows, cols, vals : arrays
+       Design-matrix entries, sorted by col.
+    pos : array (n,)
+       Fractional position of each unknown along the aperture (non-decreasing).
+    info : dict
+       Whatever is needed to interpret the unknowns (sample centres, knots...).
+    """
+
+    def __init__(self, aperture, kind, n, rows, cols, vals, pos, info=None):
+        order = np.argsort(cols, kind='stable')
+        self.aperture = int(aperture)
+        self.kind = kind
+        self.n = int(n)
+        self.rows = np.asarray(rows, np.int64)[order]
+        self.cols = np.asarray(cols, np.int64)[order]
+        self.vals = np.asarray(vals, float)[order]
+        self.pos = np.asarray(pos, float)
+        self.info = {} if info is None else info
+        # position of every entry, for selecting the entries of a tile
+        self.entry_pos = self.pos[self.cols] if self.cols.size else np.zeros(0)
+
+    def __repr__(self):
+        return 'Component(aperture={:d}, kind={!r}, n={:d}, entries={:d})'.format(
+            self.aperture, self.kind, self.n, self.vals.size)
+
+
+def _sum_duplicates(rows, cols, vals, ncol):
+    """Combine entries with the same (row, col)."""
+    if rows.size == 0:
+        return rows, cols, vals
+    key = rows*ncol + cols
+    uniq, inv = np.unique(key, return_inverse=True)
+    v = np.bincount(inv.ravel(), weights=vals.ravel(), minlength=uniq.size)
+    return uniq//ncol, uniq % ncol, v
+
+
+def flux_component(ap, shape, index=0, ds=None, order=0, oversample=5, profile=None,
+                   area=False):
+    """Spectrum unknowns of one aperture.
+
+    The spectrum along the trace is expanded in basis functions of s:
+    order=0 boxes of width ds (the unknown is the counts in each box);
+    order=1 hat functions on nodes spaced by about ds.  Each basis function
+    is spread across the aperture by the profile P(u; s), mapped to the
+    detector by the aperture's coordinate map, and integrated over each
+    pixel by sampling oversample x oversample sub-pixels.  Every basis
+    function integrates to 1 over the image (when fully on the detector), so
+    the fitted value is the number of counts in that sample.
+
+    Parameters
+    ----------
+    ap : Aperture
+    shape : tuple
+       Image shape.
+    index : int
+       Position of the aperture in its set.
+    ds : float or None
+       Sample spacing along the trace, in pixels.  None (default, order 0):
+       native sampling, one sample per pixel row or column the centreline
+       crosses (see native_edges); this keeps the samples in step with the
+       pixels.  Boxes of a fixed ds that are out of step with the pixels
+       (e.g. edges on pixel centres) make the fit nearly singular.
+    order : int
+       0 (boxes) or 1 (hats, spacing ds, default 1).
+    oversample : int
+       Sub-pixels per pixel side.
+    profile : Profile, optional
+       Profile to use instead of ap.profile (e.g. a boxcar window).
+    area : bool
+       Instead of the model, return the fraction of each pixel's area that
+       lies inside the profile's nonzero region and in each sample (order 0
+       only).  Summing pixels with these weights is a boxcar extraction.
+    """
+    prof = ap.profile if profile is None else profile
+    L = ap.length
+    if order == 0:
+        if ds is None:
+            edges = native_edges(ap)
+        else:
+            nsamp = max(int(np.ceil(L/ds - 1e-9)), 1)
+            edges = np.minimum(np.arange(nsamp+1)*ds, L)
+        nsamp = edges.size-1
+        width = np.diff(edges)
+        centres = 0.5*(edges[1:]+edges[:-1])
+        ds = float(np.median(width))
+    elif order == 1:
+        if ds is None:
+            ds = 1.0
+        nsamp = max(int(round(L/ds)), 1) + 1
+        centres = np.linspace(0, L, nsamp)
+        h = centres[1]-centres[0]
+        width = np.full(nsamp, h)
+        width[[0, -1]] = h/2
+    else:
+        raise ValueError('order must be 0 or 1')
+
+    # pixels: allow pixels only partly inside the aperture or past the ends
+    if prof is ap.profile:
+        fp = ap.footprint(shape, pad=1.0, endpad=1.0)
+    else:
+        fp = _profile_footprint(ap, shape, prof)
+    if len(fp) == 0:
+        raise ValueError('aperture {} is not on the image'.format(ap.id))
+    n = int(oversample)
+    off = (np.arange(n)+0.5)/n - 0.5
+    ox, oy = np.meshgrid(off, off)
+    xs = fp.ix[:, None] + ox.ravel()[None, :]
+    ys = fp.iy[:, None] + oy.ravel()[None, :]
+    s, u = ap.to_trace(xs, ys)
+    sc = np.clip(s, 0, L)
+    gs, gu, jac = _gradients(ap, sc, u)
+    # extent of each sub-pixel (side 1/n) projected on s and on u
+    sa, sb = np.abs(gs[0])/n, np.abs(gs[1])/n
+    ua, ub = np.abs(gu[0])/n, np.abs(gu[1])/n
+    if area:
+        if order != 0:
+            raise ValueError('area weights need order=0')
+        lo, hi = prof.extent(sc)
+        w = (_trap_cdf(hi-u, ua, ub) - _trap_cdf(lo-u, ua, ub))/float(n**2)
+        norm = np.ones(nsamp)
+    else:
+        # profile averaged over the sub-pixel's extent in u
+        eu = 0.5*(ua+ub)
+        pav = np.where(eu > 1e-6,
+                       prof.integrate(u-eu, u+eu, sc)/np.maximum(2*eu, 1e-12),
+                       prof(u, sc))
+        w = pav/jac/n**2
+        if ap.illumination is not None:
+            w = w*ap.illumination(u)
+        norm = width
+    rowloc = np.broadcast_to(np.arange(len(fp))[:, None], s.shape)
+    if order == 0:
+        # exact share of each sub-pixel in each box, for s linear over the
+        # sub-pixel: the projection of a square is a trapezoid in s
+        if np.max(0.5*(sa+sb)) > np.min(width):
+            raise ValueError('ds is smaller than a sub-pixel; raise oversample')
+        k0 = np.searchsorted(edges, s, side='right')-1
+        rl, cl, vl = [], [], []
+        for dk in (-1, 0, 1):
+            k = k0+dk
+            ok = (k >= 0) & (k < nsamp) & (w > 0)
+            kk = np.clip(k, 0, nsamp-1)
+            frac = _trap_cdf(edges[kk+1]-s, sa, sb) - _trap_cdf(edges[kk]-s, sa, sb)
+            ok &= frac > 0
+            rl.append(rowloc[ok])
+            cl.append(kk[ok])
+            vl.append((w*frac/norm[kk])[ok])
+        rows, cols, vals = np.concatenate(rl), np.concatenate(cl), np.concatenate(vl)
+    else:
+        inside = (s >= 0) & (s <= L) & (w > 0)
+        t = np.clip(s/h, 0, nsamp-1)
+        k0 = np.clip(np.floor(t).astype(np.int64), 0, nsamp-2)
+        f = t-k0
+        rows = np.concatenate([rowloc[inside], rowloc[inside]])
+        cols = np.concatenate([k0[inside], k0[inside]+1])
+        vals = np.concatenate([((1-f)*w)[inside]/width[k0[inside]],
+                               (f*w)[inside]/width[k0[inside]+1]])
+    rows, cols, vals = _sum_duplicates(rows.astype(np.int64), cols.astype(np.int64),
+                                       vals, nsamp)
+    rows = fp.index[rows]
+    return Component(index, 'flux', nsamp, rows, cols, vals, centres/L,
+                     info={'s': centres, 'width': width, 'ds': ds, 'order': order,
+                           'halfsupport': (1.0 if order == 0 else 1.5)*ds + 1.0})
+
+
+def native_edges(ap, minfrac=0.3):
+    """Sample edges in s at the pixel boundaries the centreline crosses.
+
+    Along each stretch of the centreline the dominant axis is the one the
+    tangent is closer to; an edge is placed wherever the centreline crosses
+    a pixel boundary (half-integer coordinate) of that axis.  For a trace
+    along x this is one sample per column.  Samples shorter than `minfrac`
+    of the median (where the dominant axis switches) are merged with a
+    neighbour.
+    """
+    L = ap.length
+    s = np.linspace(0, L, max(int(np.ceil(L*20)), 2)+1)
+    x, y = ap.centerline(s)
+    tx, ty = ap.centerline.tangent(s)
+    alongx = np.abs(tx) >= np.abs(ty)
+    q = np.where(alongx, x, y)
+    cell = np.floor(q+0.5).astype(np.int64)
+    key = cell*2 + alongx
+    change = np.nonzero(key[1:] != key[:-1])[0]
+    edges = []
+    for i in change:
+        # refine the crossing by linear interpolation of q
+        if alongx[i] == alongx[i+1]:
+            b = 0.5*(cell[i]+cell[i+1])
+            q0, q1 = q[i], q[i+1]
+            f = (b-q0)/(q1-q0) if q1 != q0 else 0.5
+            edges.append(s[i] + np.clip(f, 0, 1)*(s[i+1]-s[i]))
+        else:
+            edges.append(0.5*(s[i]+s[i+1]))
+    edges = np.concatenate([[0.0], np.array(edges, float), [L]])
+    edges = np.unique(edges)
+    if edges.size > 2:
+        w = np.diff(edges)
+        med = np.median(w[1:-1]) if w.size > 2 else np.median(w)
+        # merge short interior samples into the shorter neighbour
+        keep = np.ones(edges.size, bool)
+        for i in np.argsort(w):
+            if w[i] >= minfrac*med:
+                break
+            if i == 0:
+                keep[1] = False
+            elif i == w.size-1:
+                keep[-2] = False
+            else:
+                keep[i if w[i-1] < w[i+1] else i+1] = False
+        keep[[0, -1]] = True
+        edges = edges[keep]
+        # end samples shorter than minfrac are merged too
+        if edges.size > 3 and edges[1]-edges[0] < minfrac*med:
+            edges = np.delete(edges, 1)
+        if edges.size > 3 and edges[-1]-edges[-2] < minfrac*med:
+            edges = np.delete(edges, -2)
+    return edges
+
+
+def _trap_cdf(t, a, b):
+    """CDF at t of U(-a/2, a/2) + U(-b/2, b/2) (a, b >= 0).
+
+    This is the distribution of s over a small square whose sides project to
+    lengths a and b along s: a trapezoid.
+    """
+    t, a, b = np.broadcast_arrays(np.asarray(t, float), np.asarray(a, float),
+                                  np.asarray(b, float))
+    A = np.maximum(a, b)
+    B = np.minimum(a, b)
+    p = 0.5*(A+B)
+    q = 0.5*(A-B)
+    Asafe = np.where(A > 0, A, 1.0)
+    ABsafe = np.where(A*B > 0, A*B, 1.0)
+    rise = (t+p)**2/(2*ABsafe)
+    mid = B/(2*Asafe) + (t+q)/Asafe
+    fall = 1 - (p-t)**2/(2*ABsafe)
+    F = np.where(t <= -p, 0.0, np.where(t <= -q, rise, np.where(t <= q, mid,
+                 np.where(t < p, fall, 1.0))))
+    # degenerate cases: B = 0 (uniform of width A) and A = 0 (step)
+    uni = np.clip((t+0.5*A)/Asafe, 0, 1)
+    F = np.where(B > 0, F, uni)
+    F = np.where(A > 0, F, (t >= 0).astype(float))
+    return F
+
+
+def _gradients(ap, s, u, h=1e-3):
+    """Gradients of s and u with respect to (x, y), and |d(x,y)/d(s,u)|."""
+    x1, y1 = ap.to_pixel(s+h, u)
+    x0, y0 = ap.to_pixel(s-h, u)
+    pxs, pys = (x1-x0)/(2*h), (y1-y0)/(2*h)
+    dx, dy = ap.direction(s)
+    det = pxs*dy - pys*dx
+    dsafe = np.where(np.abs(det) > 1e-12, det, 1e-12)
+    gs = (dy/dsafe, -dx/dsafe)
+    gu = (-pys/dsafe, pxs/dsafe)
+    return gs, gu, np.abs(det)
+
+
+def _profile_footprint(ap, shape, prof):
+    """Footprint of an aperture using the extent of another profile."""
+    import copy
+    tmp = copy.copy(ap)
+    tmp.profile = prof
+    tmp.lower = tmp.upper = None
+    return tmp.footprint(shape, pad=1.0, endpad=1.0)
+
+
+def sky_component(ap, shape, index=0, bkspace=1.0, udeg=0, pad=0.0, region=None):
+    """Sky (or local background) unknowns of one aperture.
+
+    sky(pixel) = sum_j sum_m  c[j, m] B_j(s) P_m(u/umax)
+
+    with B_j cubic B-splines in s with knots every `bkspace` pixels and P_m
+    Legendre polynomials of degree m <= udeg.  Because s is the coordinate
+    along lines of constant wavelength, a tilted slit gives sky lines that
+    are sharp in s even though they are slanted on the detector, and the
+    B-spline (with bkspace below a pixel if wanted) is sampled at many
+    different s by different pixels.
+
+    Parameters
+    ----------
+    pad : float
+       Pixels added on each side of the aperture's extent (use this for a
+       local background around a fibre trace).
+    """
+    fp = ap.footprint(shape, pad=pad+1.0, endpad=1.0) if region is None else region
+    if len(fp) == 0:
+        raise ValueError('aperture {} is not on the image'.format(ap.id))
+    L = ap.length
+    # fraction of each pixel inside the sky region (edges +- pad, 0 <= s <= L),
+    # for s and u linear over the pixel
+    sc0 = np.clip(fp.s, 0, L)
+    gs, gu, _ = _gradients(ap, sc0, fp.u)
+    elo, ehi = ap.extent(sc0)
+    elo, ehi = elo-pad, ehi+pad
+    ua, ub = np.abs(gu[0]), np.abs(gu[1])
+    sa, sb = np.abs(gs[0]), np.abs(gs[1])
+    pfrac = ((_trap_cdf(ehi-fp.u, ua, ub) - _trap_cdf(elo-fp.u, ua, ub)) *
+             (_trap_cdf(L-fp.s, sa, sb) - _trap_cdf(-fp.s, sa, sb)))
+    use = pfrac > 1e-6
+    from .. aperture.core import Footprint
+    fp = Footprint(fp.iy[use], fp.ix[use], fp.s[use], fp.u[use], fp.shape)
+    pfrac = pfrac[use]
+    k = 3
+    nint = max(int(np.floor(L/bkspace)), 1)
+    interior = np.linspace(0, L, nint+1)[1:-1]
+    knots = np.concatenate([[0.0]*(k+1), interior, [L]*(k+1)])
+    nb = knots.size - k - 1
+    s = np.clip(fp.s, 0, L)
+    B = BSpline.design_matrix(s, knots, k).tocoo()
+    lo, hi = ap.extent(np.linspace(0, L, 50))
+    umax = max(np.max(np.abs(lo)), np.max(np.abs(hi))) + pad
+    un = np.clip(fp.u/umax, -1, 1)
+    nm = int(udeg)+1
+    rows, cols, vals = [], [], []
+    for m in range(nm):
+        pm = legendre.legval(un, np.eye(nm)[m])
+        rows.append(B.row)
+        cols.append(B.col*nm + m)
+        vals.append(B.data*pm[B.row]*pfrac[B.row])
+    rows = fp.index[np.concatenate(rows)]
+    cols = np.concatenate(cols)
+    vals = np.concatenate(vals)
+    greville = np.array([knots[j+1:j+k+1].mean() for j in range(nb)])
+    pos = np.repeat(greville/L, nm)
+    return Component(index, 'sky', nb*nm, rows, cols, vals, pos,
+                     info={'knots': knots, 'k': k, 'udeg': int(udeg), 'umax': umax,
+                           'halfsupport': 2.0*L/nint + 1.0})
+
+
+def sky_spectrum(comp, coef, s):
+    """Sky surface brightness on the centreline (u=0) at positions s."""
+    nm = comp.info['udeg']+1
+    c = np.asarray(coef).reshape(-1, nm)
+    p0 = legendre.legval(0.0, np.eye(nm).T)  # P_m(0) for each m
+    spl = BSpline(comp.info['knots'], c @ p0, comp.info['k'])
+    return spl(np.clip(s, comp.info['knots'][0], comp.info['knots'][-1]))

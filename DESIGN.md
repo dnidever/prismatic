@@ -176,6 +176,23 @@ Milestone 2 (same branch, 2026-12-29) added the `prismatic.aperture` subpackage,
 
 Not yet in the aperture model: tilt that varies with u (curved arc lines), a 2D PSF, and fitting profiles to data (milestones 3 and 4).
 
+Milestone 3 (same branch, 2026-12-29) added the linear extraction in `prismatic.extract` (the 2024 functions moved to `prismatic.extract.legacy` and are still re-exported):
+
+- `extract(image, apertures, method=...)` with `'boxcar'`, `'optimal'` (one aperture at a time, Horne-like) and `'joint'` (default: apertures that share pixels are solved together). It returns an `Extraction` with a `Spectrum` per aperture (flux, ivar, mask bits, coverage, sky, wavelength, sample widths), the model and residual images, the rejected pixels, and FITS output.
+- Design matrix (`extract/design.py`): flux samples are boxes in s spread by the profile and mapped through the aperture, integrated over each pixel with sub-pixels. The share of each sub-pixel in each box is computed exactly (its projection on s is a trapezoid), and the profile is averaged over the sub-pixel's extent in u. Rendered images with 5x5 sub-pixels are less accurate than this model, so tests render with 11-21.
+- Sky: a cubic B-spline in s times Legendre polynomials in u (Kelson 2003), weighted by the fraction of each pixel inside the sky region. On a tilted slit with sharp sky lines the object comes back unbiased with unit-scatter errors; ignoring the tilt gives errors of several sigma.
+- Solver (`extract/solve.py`): weighted least squares in tiles along the apertures and across groups of apertures. Each tile fits a margin along s and two layers of overlapping neighbours, and only pixels whose whole model is inside the tile are used. Tiled and untiled results agree to 1e-5 sigma. Dense Cholesky in each tile gives exact variances. Iterative 5-sigma outlier rejection.
+- Boxcar is an area-weighted pixel sum (not a least-squares fit with a flat profile, which is biased by a few per cent by partial pixels at the window edges). With `sky=True` the sky is fitted outside the window and subtracted first.
+
+What the tests showed:
+
+- **Samples must be in step with the pixels.** Boxes of 1 px whose edges fall on pixel centres make the fit nearly singular (errors ~20x too large, neighbour correlation -0.98). The default sampling is therefore *native*: an edge wherever the centreline crosses a pixel boundary of its dominant axis (one sample per column for a trace along x). `ds` can still be set.
+- With native sampling the reported errors are right (flux minus truth over error has scatter 0.97-1.03 and no bias) for aligned, half-pixel-offset, sloped, steep and curved traces, overlapping fibres, cosmic rays, dead columns and tilted slits.
+- On sloped traces the optimal errors are ~25% larger than on aligned ones and neighbouring samples are anti-correlated (about -0.2): the model separates light that each pixel mixes between samples. Boxcar errors there are smaller but positively correlated. Decorrelating the spectra (the resolution matrix of Bolton & Schlegel 2010) is the planned remedy.
+- One-at-a-time optimal extraction of overlapping fibres is biased by the neighbours' light (and outlier rejection then removes good pixels); joint extraction is not.
+
+Not yet: profile fitting from the data (traced widths are still used as given), the decorrelated / resolution-matrix output, a global scattered-light background, and speed work for large detectors (the tile loop is Python).
+
 ## 11. Milestones
 
 1. **Clean base**: package imports, modern packaging, test suite running, current behaviour kept on a branch for reference.

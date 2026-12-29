@@ -175,7 +175,7 @@ class Aperture:
     def to_trace(self, x, y, maxiter=30, tol=1e-8):
         """Pixel coordinates (x, y) -> trace coordinates (s, u)."""
         s, u = self.centerline.project(x, y)
-        if self.tilt is None:
+        if self.tilt is None or s.size == 0:
             return s, u
         shape = s.shape
         px = np.broadcast_to(np.asarray(x, float), shape).ravel()

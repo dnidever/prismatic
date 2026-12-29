@@ -10,7 +10,7 @@ from astropy.time import Time
 from scipy.ndimage import median_filter,generic_filter
 from scipy.signal import argrelextrema
 from numba import njit
-from . import utils
+from .. import utils
 
 import matplotlib
 import matplotlib.pyplot as plt
