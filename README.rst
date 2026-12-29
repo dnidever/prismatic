@@ -1,3 +1,7 @@
+.. image:: docs/_static/logo/prismatic_logo.png
+   :alt: Prismatic
+   :width: 480px
+
 Prismatic
 =========
 

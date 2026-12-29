@@ -5,7 +5,7 @@ from scipy.ndimage import median_filter, percentile_filter
 from scipy.optimize import least_squares
 from scipy.special import erf
 
-__all__ = ['find_lines', 'continuum']
+__all__ = ['find_lines', 'continuum', 'gauss_centroid', 'rough_fwhm']
 
 
 def continuum(flux, size=None):
@@ -21,6 +21,53 @@ def _gauss_pix(x, amp, cen, sig, bg):
     a = (x + 0.5 - cen)/(np.sqrt(2)*sig)
     b = (x - 0.5 - cen)/(np.sqrt(2)*sig)
     return amp*0.5*(erf(a) - erf(b)) + bg
+
+
+def rough_fwhm(q, c):
+    """Half-maximum width (samples) of the peak at index c, as used to set
+    the line-fit window."""
+    n = q.size
+    half = q[c]/2
+    lo = c
+    while lo > 0 and q[lo] > half:
+        lo -= 1
+    hi = c
+    while hi < n-1 and q[hi] > half:
+        hi += 1
+    return hi-lo-1+0.5
+
+
+def gauss_centroid(q, e, c, fwhm):
+    """Fit a pixel-integrated Gaussian plus constant to the peak at index c.
+
+    This fit defines Prismatic's line centres, and so the wavelength scale
+    (the LSF is built to agree with it, see `prismatic.wavecal.lsf`).
+    The window is +-(ceil(1.5 fwhm) + 1) samples and the samples are
+    weighted by their errors.  (For an asymmetric line the centre then
+    depends slightly on the line's contrast; the LSF follows the bright-line
+    limit, which dominates the wavelength fits.)  Returns the least_squares
+    result (x = amp, centre, sigma, background) or None.
+    """
+    n = q.size
+    hw = int(np.ceil(1.5*fwhm)) + 1
+    lo, hi = max(c-hw, 0), min(c+hw+1, n)
+    xx = np.arange(lo, hi, dtype=float)
+    yy = q[lo:hi]
+    good = np.isfinite(e[lo:hi])
+    if good.sum() < 5:
+        return None
+    p0 = [q[c]*fwhm*1.06, float(c), fwhm/2.355, 0.0]
+    bounds = ([0, c-1.5, 0.25, -np.inf], [np.inf, c+1.5, 3*fwhm, np.inf])
+    ee = np.where(good, e[lo:hi], np.inf)
+
+    def resid(p):
+        return (_gauss_pix(xx, *p) - yy)/ee
+
+    try:
+        res = least_squares(resid, p0, bounds=bounds)
+    except Exception:
+        return None
+    return res if res.success else None
 
 
 def find_lines(flux, err=None, x=None, nsigma=5.0, fwhm=None, maxlines=None,
@@ -78,36 +125,13 @@ def find_lines(flux, err=None, x=None, nsigma=5.0, fwhm=None, maxlines=None,
     # rough FWHM from the brightest lines
     if fwhm is None:
         order = np.argsort(q[cand])[::-1][:20]
-        ws = []
-        for c in cand[order]:
-            half = q[c]/2
-            lo = c
-            while lo > 0 and q[lo] > half:
-                lo -= 1
-            hi = c
-            while hi < n-1 and q[hi] > half:
-                hi += 1
-            ws.append(hi-lo-1+0.5)
+        ws = [rough_fwhm(q, c) for c in cand[order]]
         fwhm = float(np.median(ws)) if ws else 3.0
         fwhm = max(fwhm, 1.0)
-    hw = int(np.ceil(1.5*fwhm)) + 1
     rows = []
     for c in cand:
-        lo, hi = max(c-hw, 0), min(c+hw+1, n)
-        xx = idx[lo:hi]
-        yy = q[lo:hi]
-        ee = e[lo:hi]
-        p0 = [q[c]*fwhm*1.06, float(c), fwhm/2.355, 0.0]
-
-        def resid(p):
-            return (_gauss_pix(xx, *p) - yy)/ee
-
-        try:
-            res = least_squares(resid, p0, bounds=([0, c-1.5, 0.25, -np.inf],
-                                                   [np.inf, c+1.5, 3*fwhm, np.inf]))
-        except Exception:
-            continue
-        if not res.success:
+        res = gauss_centroid(q, e, c, fwhm)
+        if res is None:
             continue
         amp, cen, sg, bg = res.x
         try:

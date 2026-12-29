@@ -1,5 +1,7 @@
 """Tests of arc line finding, blind wavelength solutions and tilt measurement."""
 
+import os
+
 import numpy as np
 import pytest
 
@@ -219,7 +221,8 @@ def test_wavecal_command(reference, tmp_path):
     np.savetxt(str(tmp_path/'lamp.txt'), refw)
     out = str(tmp_path/'sol')
     assert main(['wavecal', str(tmp_path/'arc.txt'), '-l', str(tmp_path/'lamp.txt'), '-o', out,
-                 '--json']) == 0
+                 '--json', '--lsf']) == 0
+    assert os.path.exists(out + '_lsf.fits')
     d = np.loadtxt(out + '_wave.txt')
     assert d.shape == (NPIX, 2)
     assert np.max(np.abs(d[100:-100, 1] - lam[100:-100])/1.1) < 0.1

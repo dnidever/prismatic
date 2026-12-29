@@ -258,6 +258,7 @@ def test_cli(tmp_path, fiber_night, capsys):
     assert main(['run', d, '-o', out, '-l', lines, '-q']) == 0
     assert os.path.exists(os.path.join(out, 'decisions.json'))
     assert any(n.startswith('skysub_') for n in os.listdir(out))
+    assert os.path.exists(os.path.join(out, 'lsf_setup1.fits'))
     # refuses to overwrite without --force; "reduce" is the same command
     assert main(['run', d, '-o', out, '-l', lines, '-q']) == 1
     assert main(['reduce', d, '-o', out, '-l', lines, '-q', '-f', '-t', truth['files'][0] + '=bias']) == 0

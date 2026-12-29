@@ -57,7 +57,7 @@ def read_linelist(source):
 
 
 def solve_arc(flux, linelist, err=None, x=None, deg=4, wave_range=None, disp_range=None,
-              nsigma=5.0, verbose=False):
+              nsigma=5.0, lsf=False, verbose=False):
     """Blind wavelength solution of a 1D arc spectrum.
 
     Parameters
@@ -79,6 +79,9 @@ def solve_arc(flux, linelist, err=None, x=None, deg=4, wave_range=None, disp_ran
        (wavelength per sample, either sign); they only remove hypotheses.
     nsigma : float
        Line detection threshold.
+    lsf : bool
+       Also fit the line spread function (`fit_lsf`); it is returned in
+       ``sol.meta['lsf']``.
 
     Returns
     -------
@@ -118,4 +121,7 @@ def solve_arc(flux, linelist, err=None, x=None, deg=4, wave_range=None, disp_ran
     lines['wave_fit'] = sol(np.asarray(lines['x']))
     lines['resid_pix'] = res
     sol.meta['lines'] = lines
+    if lsf:
+        from .lsf import fit_lsf
+        sol.meta['lsf'] = fit_lsf(flux, err=err, lines=lines)
     return sol

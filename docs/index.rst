@@ -1,6 +1,11 @@
 Prismatic
 =========
 
+.. image:: _static/logo/prismatic_logo.svg
+   :alt: Prismatic
+   :width: 480px
+   :align: center
+
 Prismatic turns raw spectroscopic exposures into extracted, wavelength-calibrated
 spectra with **no setup**. It is meant for nearly any spectrograph: single slit,
 multislit masks and slitlets, and fibres. Echelle and slitless data are planned.

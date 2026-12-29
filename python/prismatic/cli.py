@@ -205,6 +205,9 @@ def build_parser():
     w.add_argument('--nsigma', type=float, default=5.0, help='line detection threshold (default 5)')
     w.add_argument('--ext', type=int, help='FITS HDU to read')
     w.add_argument('--column', help='table column (FITS name or text column index)')
+    w.add_argument('--lsf', action='store_true',
+                   help='also fit the line spread function (Gauss-Hermite, Gaussian centre zero); '
+                        'with -o writes PREFIX_lsf.fits')
     w.add_argument('--json', action='store_true', help='print the result as JSON')
     _add_output_options(w)
 
@@ -298,7 +301,7 @@ def cmd_wavecal(a):
     if not os.path.isfile(a.linelist):
         raise CLIError('{}: line list not found'.format(a.linelist))
     sol = solve_arc(flux, a.linelist, deg=a.deg, wave_range=a.wave_range,
-                    disp_range=a.disp_range, nsigma=a.nsigma, verbose=a.verbose)
+                    disp_range=a.disp_range, nsigma=a.nsigma, lsf=a.lsf, verbose=a.verbose)
     if sol is None:
         if a.json:
             print(json.dumps({'solved': False}))
@@ -314,7 +317,18 @@ def cmd_wavecal(a):
             'dispersion_mid': float(sol.dispersion(x[x.size//2])),
             'nlines': int(sol.nlines), 'nmatch': int(sol.nmatch), 'rms_pix': float(sol.rms_pix),
             'degree': int(m.get('deg', -1))}
+    lsf = m.get('lsf')
+    if lsf is not None:
+        mid = x[x.size//2]
+        sig, h = lsf.params(mid)
+        info['lsf'] = {'horder': lsf.horder, 'nlines': int(lsf.meta.get('nlines', 0)),
+                       'fwhm_pix_mid': float(lsf.fwhm(mid)),
+                       'resolution_mid': float(lsf.resolution(mid, sol)),
+                       'sigma_mid': float(sig),
+                       'h_mid': {str(n): float(v) for n, v in h.items()}}
     if a.output:
+        if lsf is not None:
+            lsf.write(a.output + '_lsf.fits')
         np.savetxt(a.output + '_wave.txt', np.column_stack([x, wave]), fmt=['%d', '%.6f'],
                    header='pixel wavelength  (prismatic wavecal, p_false={:.2g})'.format(info['p_false']))
         lines.write(a.output + '_lines.ecsv', overwrite=True)
@@ -327,6 +341,12 @@ def cmd_wavecal(a):
             info['nmatch'], info['nlines'], info['rms_pix'], info['degree']))
         print('p_false     {:.2g}   {}'.format(
             info['p_false'], 'RELIABLE' if info['reliable'] else 'NOT RELIABLE (treat with care)'))
+        if lsf is not None:
+            L = info['lsf']
+            hs = '  '.join('h{}={:+.3f}'.format(n, v) for n, v in L['h_mid'].items() if n != '1')
+            print('LSF         {}, FWHM {:.2f} px, R = {:.0f} (centre); {}'.format(
+                'Gauss-Hermite order {}'.format(L['horder']) if L['horder'] else 'Gaussian',
+                L['fwhm_pix_mid'], L['resolution_mid'], hs or 'symmetric'))
         if a.verbose:
             print('\n{:>10s} {:>12s} {:>12s} {:>8s}'.format('pixel', 'lab', 'fit', 'resid px'))
             for r in lines:
@@ -334,7 +354,8 @@ def cmd_wavecal(a):
                     print('{:10.3f} {:12.4f} {:12.4f} {:8.3f}'.format(
                         r['x'], r['wave_lab'], r['wave_fit'], r['resid_pix']))
         if a.output:
-            print('wrote {0}_wave.txt and {0}_lines.ecsv'.format(a.output))
+            print('wrote {0}_wave.txt and {0}_lines.ecsv{1}'.format(
+                a.output, ' and {}_lsf.fits'.format(a.output) if lsf is not None else ''))
     return 0 if info['reliable'] else 1
 
 

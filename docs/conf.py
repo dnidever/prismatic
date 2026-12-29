@@ -37,4 +37,5 @@ intersphinx_mapping = {
 templates_path = []
 exclude_patterns = ['_build']
 html_theme = 'sphinx_rtd_theme'
-html_static_path = []
+html_static_path = ['_static']
+html_favicon = '_static/logo/prismatic_icon.png'

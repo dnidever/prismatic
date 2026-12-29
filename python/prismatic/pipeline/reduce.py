@@ -93,6 +93,11 @@ class Reduction:
             out.append('  setup {:d}: {:s}, {:d} apertures, wavelengths {:d}/{:d} reliable, '
                        '{:d} science frames'.format(k+1, s.get('kind', '?'), na, nrel, len(sols),
                                                     len(s.get('science', [])) + len(s.get('standard', []))))
+            lsf = s.get('lsf')
+            if lsf is not None:
+                out.append('           LSF: {:s}, median FWHM {:.2f} samples from {:d} lines'.format(
+                    'Gauss-Hermite order {:d}'.format(lsf.horder) if lsf.horder else 'Gaussian',
+                    lsf.meta.get('fwhm_median', np.nan), lsf.meta.get('nlines', 0)))
         warns = [e for e in self.log if e['decision'] == 'warning']
         if warns:
             out.append('  warnings: {:d}'.format(len(warns)))
@@ -110,6 +115,9 @@ class Reduction:
             if aps is not None:
                 aps.write(os.path.join(outdir, 'apertures_setup{:d}.fits'.format(k+1)),
                           overwrite=overwrite)
+            if s.get('lsf') is not None:
+                s['lsf'].write(os.path.join(outdir, 'lsf_setup{:d}.fits'.format(k+1)),
+                               overwrite=overwrite)
         for name, sps in self.calibrated.items():
             from astropy.io import fits
             base = os.path.splitext(os.path.basename(name))[0]
@@ -299,6 +307,11 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
             s['arc_spectra'] = aex
             if ref is not None:
                 s['solutions'] = _solve_all(aex, aps, ref, log, tag)
+            try:
+                from ..wavecal import fit_lsf
+                s['lsf'] = fit_lsf(aex, log=log, name=tag)
+            except Exception as e:
+                log.warn('lsf', tag, 'LSF not measured: {}'.format(e))
         else:
             log.warn('wavecal', tag, 'no arc frames')
         # fibre throughputs from the flat, now that wavelengths are known
