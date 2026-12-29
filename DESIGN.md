@@ -205,6 +205,32 @@ On synthetic flats: 12 curved fibres of varying width and throughput, all found 
 
 Not yet: real data; fibres blended enough that the single-trace refinement window is too narrow; slit illumination along u; finding objects inside slits (an object profile for slit extraction); tilts (milestone 5).
 
+Milestone 5 (same branch, 2026-12-29) added `prismatic.wavecal` (synthetic data only so far):
+
+- **`find_lines`**: continuum removal, candidates above a noise threshold (noise from first differences of line-free pixels), a pixel-integrated Gaussian fit per line with covariance errors, removal of features much narrower or wider than the lines, and a blend flag. Centroid pulls have unit scatter.
+- **`solve_blind`** ("astrometry.net for arcs"):
+  - 4-line codes (t2, t3), invariant to any linear map, are built for neighbouring lines in the line list (a KD-tree) and in the detected list. A reversed dispersion matches the code (1−t3, 1−t2).
+  - Each matching code gives a local linear hypothesis. Hypotheses are ranked by the binomial chance of their matches in a window, given the local density of reference lines, so a large dispersion does not win just by being lenient.
+  - The best distinct hypotheses are grown outwards in small steps, with the degree rising as lines are added. Outside the fitted range the match tolerance grows by the extrapolation uncertainty (the difference from a fit one degree lower).
+  - A step is refused if it disturbs the fit of the lines already matched; this is how wrong matches across gaps in the line list showed up.
+  - Dispersions must keep their sign and vary by less than 3×. The final passes shrink the tolerance towards the residual scatter.
+  - The winner has the lowest chance probability. `p_false` multiplies that by the number of hypotheses tested, and `reliable` means `p_false < 1e-3`.
+  - Optional priors (wavelength range, dispersion range) only remove hypotheses.
+- **`measure_tilt`**: boxcar strips across a slit (exact pixel areas), lines in the central strip followed strip by strip, s(u) = s0 + m u per line, a robust smooth m(s), and conversion to the aperture's tilt angle (an existing tilt is updated, so it can iterate).
+
+On synthetic arcs: 600-line random lamp, 2048 px, cubic dispersions of 0.3–1.5 Å/px, 20% of list lines missing from the lamp, 10 unlisted lamp lines, Poisson noise.
+- Blind solutions: 12/12 correct, in either direction, with rms ~0.02–0.03 px and errors below 0.1 px over the line range, in about 1–2 s each. With 40% of the list missing, still 12/12.
+- With 30 unlisted lamp lines, 9/12 are correct, and 3 are wrong while marked reliable; these are near-misses with 5–8 wrong matches at the high-dispersion end.
+- At high resolution (0.05–0.12 Å/px, only 8–20 lines detected), 5/12 are correct. Most of the rest are correctly marked unreliable, but 1 is not.
+- Tilt: a 0.04–0.12 rad tilt varying along a curved slit is recovered to 1e-3 rad, which is 0.02 px across the slit.
+
+Not yet:
+- real lamp line lists and real arcs;
+- use of line strengths in matching (the next big gain, especially against unlisted lines);
+- several lamps or orders solved together, and a 2D (echelle/multi-fibre) solution that shares information between apertures;
+- curved iso-wavelength lines (only a linear s(u) per line);
+- solving across apertures from one blind answer.
+
 ## 11. Milestones
 
 1. **Clean base**: package imports, modern packaging, test suite running, current behaviour kept on a branch for reference.

@@ -111,8 +111,10 @@ def flux_component(ap, shape, index=0, ds=None, order=0, oversample=5, profile=N
         if ds is None:
             edges = native_edges(ap)
         else:
-            nsamp = max(int(np.ceil(L/ds - 1e-9)), 1)
-            edges = np.minimum(np.arange(nsamp+1)*ds, L)
+            # equal boxes as close to ds as fit in L (a short last box would
+            # be smaller than a sub-pixel)
+            nsamp = max(int(round(L/ds)), 1)
+            edges = np.linspace(0.0, L, nsamp+1)
         nsamp = edges.size-1
         width = np.diff(edges)
         centres = 0.5*(edges[1:]+edges[:-1])
