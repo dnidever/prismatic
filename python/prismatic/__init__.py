@@ -1,2 +1,5 @@
-__all__ = ["trace","extract","identify","psf"]
+__all__ = ["aperture","trace","extract","identify","psf",
+           "Aperture","ApertureSet","Centerline"]
 __version__ = '1.0.0'
+
+from .aperture import Aperture, ApertureSet, Centerline

@@ -165,6 +165,17 @@ Milestone 1 (branch `milestone1-clean-base`, 2026-12-28) fixed what blocked impo
 
 Known issues left for later milestones: traced widths come out ~3% high, so PSF extraction is ~2% high; `kind='optimal'` returns exactly the boxcar answer; the legacy multi-fibre `extract()` returns only the last column; `marshtrace`, `identify` and vertex traces raise `NotImplementedError`; on a fresh install `dlnpyutils` needs `pandas` and `dill`, which it does not declare (listed in Prismatic's dependencies for now).
 
+Milestone 2 (same branch, 2026-12-29) added the `prismatic.aperture` subpackage, the first piece of the new layout:
+
+- `Centerline`: a cubic B-spline (x(s), y(s)) in arc length s, built from points (interpolating, or a least-squares fit with `nknots` for noisy traced centres), from any parametric function, from `y = p(x)` or `x = p(y)`, or as a straight line. The arc-length reparameterization is checked to 1e-5 px. `project(x, y)` gives (s, u) for any curve, including ones that are multi-valued in x and y; points beyond an end get s < 0 or s > length.
+- `Aperture`: the coordinate map (x, y) <-> (s, u) <-> (wavelength, u) with a tilt theta(s) of the lines of constant wavelength, optional slit edges, wavelength solution lambda(s), and slit illumination. `footprint`, `mask`, `overlap`, `jacobian`, and `render` (forward model of a spectrum flux(s); conserves flux to ~1e-5 for traces, ~1e-3 for hard-edged slits).
+- Profiles: `GaussianProfile` (sigma(s), centre offset), `BoxcarProfile` (between edges), `EmpiricalProfile` (tabulated in u at nodes in s). All normalized, with exact `integrate(u0, u1, s)`.
+- `Trace`: the narrow case (Gaussian profile, no edges). `Trace.from_tracefinder` and the legacy `trace.Trace.to_aperture()` / `Traces.to_apertureset()` convert the old tracer's output.
+- `ApertureSet`: footprints, a label image (-1 none, -2 overlap), `apertures_at(x, y)`, overlapping pairs, sorting, and reading/writing JSON or FITS. For now the FITS file is a binary table with summary columns plus each aperture's definition as JSON text; this leaves the FITS-versus-ASDF question in section 12 open.
+- `SmoothFunction`: constant, Chebyshev or B-spline functions of s, used for every quantity that varies along the trace.
+
+Not yet in the aperture model: tilt that varies with u (curved arc lines), a 2D PSF, and fitting profiles to data (milestones 3 and 4).
+
 ## 11. Milestones
 
 1. **Clean base**: package imports, modern packaging, test suite running, current behaviour kept on a branch for reference.

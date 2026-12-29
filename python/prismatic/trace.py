@@ -1046,6 +1046,11 @@ class Traces():
         
     def copy(self):
         return Traces(self._data.copy())
+
+    def to_apertureset(self,shape=None):
+        """ Convert to a prismatic.aperture.ApertureSet."""
+        from .aperture import ApertureSet
+        return ApertureSet([t.to_aperture(id=i) for i,t in enumerate(self)],shape=shape)
         
     def plot(self,**kwargs):
         for t in self:
@@ -1626,6 +1631,21 @@ class Trace(object):
             
         return tab
                                       
+    def to_aperture(self,id=None):
+        """ Convert to a prismatic.aperture.Trace (arc-length centreline + Gaussian profile)."""
+        from .aperture import Trace as ApTrace, Centerline
+        if id is None:
+            id = getattr(self,'index',None)
+        if self.kind=='dict':
+            return ApTrace.from_tracefinder(self._data,id=id)
+        if self.kind=='poly' and self._coef is not None:
+            xmin = self._data['xmin'] if self._data is not None and 'xmin' in self._data else None
+            xmax = self._data['xmax'] if self._data is not None and 'xmax' in self._data else None
+            if xmin is None or xmax is None:
+                raise ValueError('poly trace needs xmin/xmax to convert to an Aperture')
+            return ApTrace(Centerline.from_poly(self._coef,xmin,xmax),id=id)
+        raise NotImplementedError('cannot convert a '+str(self.kind)+' trace to an Aperture yet')
+
     def copy(self):
         if self.kind=='dict':
             new = Trace({k:(v.copy() if hasattr(v,'copy') else v) for k,v in self._data.items()})
