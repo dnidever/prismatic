@@ -220,16 +220,55 @@ Milestone 5 (same branch, 2026-12-29) added `prismatic.wavecal` (synthetic data 
 
 On synthetic arcs: 600-line random lamp, 2048 px, cubic dispersions of 0.3–1.5 Å/px, 20% of list lines missing from the lamp, 10 unlisted lamp lines, Poisson noise.
 - Blind solutions: 12/12 correct, in either direction, with rms ~0.02–0.03 px and errors below 0.1 px over the line range, in about 1–2 s each. With 40% of the list missing, still 12/12.
-- With 30 unlisted lamp lines, 9/12 are correct, and 3 are wrong while marked reliable; these are near-misses with 5–8 wrong matches at the high-dispersion end.
-- At high resolution (0.05–0.12 Å/px, only 8–20 lines detected), 5/12 are correct. Most of the rest are correctly marked unreliable, but 1 is not.
+- With 30 unlisted lamp lines, 11/12 are correct (after the milestone 6 changes; 9/12 before), and 1 is wrong while marked reliable.
+- At high resolution (0.05–0.12 Å/px, only 8–20 lines detected), 6/12 are correct and the other 6 are marked unreliable; none is wrong and reliable.
 - Tilt: a 0.04–0.12 rad tilt varying along a curved slit is recovered to 1e-3 rad, which is 0.02 px across the slit.
 
 Not yet:
 - real lamp line lists and real arcs;
 - use of line strengths in matching (the next big gain, especially against unlisted lines);
 - several lamps or orders solved together, and a 2D (echelle/multi-fibre) solution that shares information between apertures;
-- curved iso-wavelength lines (only a linear s(u) per line);
-- solving across apertures from one blind answer.
+- curved iso-wavelength lines (only a linear s(u) per line).
+
+Milestone 6 (same branch, 2026-12-29) added the automatic layer: `prismatic.reduce(directory)`. Tested on synthetic nights only so far; `prismatic.simulate.simulate_night` writes fibre or slit-mask nights with overscan, bias, gain, read noise, dark current, hot pixels and cosmic rays, and optional or deliberately wrong headers.
+- **io**: `read_frames` reads every 2D image in a directory. Common header keys are recorded as hints only (exposure time, type words, date).
+- **detector**:
+  - Overscan is found from the pixels. It is a strip at the bias level next to lit area in the brightest frame. Unlit detector looks the same in a flat but collects cosmic rays in other frames, so a strip counts as overscan only if its clean run of columns would be unlikely (below 1e-3) for detector pixels. Strips that can't be judged are kept as data, because cropping real pixels is worse than keeping a few unlit ones.
+  - Read noise comes from bias pairs (clipped std, since the MAD is biased for integer data).
+  - Gain comes from flat pairs, by binning pixels by level (photon transfer), so structured fibre and slit flats work.
+  - Cosmic rays are flagged in single frames: a pixel dark in at least two of four directions, which spares lines, traces, slit edges and their corners.
+- **classify** (stage 1: features plus rules):
+  - Features: lit fraction, cosmic-ray density, lineness along the dispersion, continuum floor, brightness, and dominance of one aperture.
+  - Frames are judged as a set. The dispersion axis comes from a vote of frames that are smooth along one axis (arcs don't vote). The bias/dark split uses the largest gap in cosmic-ray density when there are no exposure times. Arcs must agree with each other.
+  - Headers are a cross-check: they win only when the pixels are unclear, and every disagreement is logged.
+  - `group_setups` groups frames by shape, then by flat cross-profiles.
+- **pipeline**:
+  - `DecisionLog` records each decision with its evidence, confidence and source (auto, header, override, default), and is saved as JSON.
+  - `reduce` runs overscan → classification → master bias, read noise, dark rate, gain → setups → combined flat → `find_apertures` → combined arc → slit tilts → arc spectra → wavelengths → science extraction.
+  - The joint extraction is used for fibres. For slits, an object is found in each slit (median profile in u) and extracted optimally with the sky fitted.
+  - Products are written to disk: decision log, frame table, apertures, spectra. All positions are relative to the data section (`detector['origin']`).
+- **wavecal additions**:
+  - `refine_solution` starts from a guess. `transfer_solution` solves an aperture by cross-correlating its arc with a solved one; the look-elsewhere factor is then the number of lags, so short slits with ~13 lines become reliable.
+  - The polynomial degree is chosen by a robust BIC on common lines.
+  - Lines blended in the reference list, and lines cut by the spectrum ends, are left out of the fits.
+  - A leave-one-out check catches a single bad match.
+  - The false-alarm odds don't count the 4 seed lines, and count only the hypotheses that survive priors.
+
+Results on synthetic nights:
+- Fibre night (8 fibres) and slit-mask night (8 tilted slitlets), both 1024 px wide: all 16 frames correctly typed with no headers at all, gain within 0.5% (fibre) and 2% (slit), read noise within 1%.
+- 8/8 wavelength solutions reliable, with errors ≤ 0.04 px.
+- Slit object fluxes within 2% of the input.
+- About 50 s (fibre) and 120 s (slit) on the Mac.
+- A wrong IMAGETYP is caught and logged; overrides win.
+
+Not yet:
+- real data;
+- flat fielding (only throughputs are measured) and sky subtraction across fibres (sky fibres are found but not used);
+- several objects per slit;
+- the learned classifier (stage 2);
+- twilight flats as a separate type;
+- multiple amplifiers;
+- a command-line tool.
 
 ## 11. Milestones
 

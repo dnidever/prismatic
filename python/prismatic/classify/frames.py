@@ -1,0 +1,284 @@
+"""Frame classification from the pixels: bias, dark, flat, arc, science, standard.
+
+This is stage 1 of the plan in DESIGN.md section 6: features plus rules.
+It needs no training data, and every decision comes with its evidence.
+
+Features of each frame, after overscan subtraction:
+
+- **lit**: fraction of pixels far above the bias, after removing cosmic rays.
+- **crs**: cosmic rays per million pixels. They grow with exposure time, so
+  they tell a dark from a bias when there is no exposure time.
+- **lineness**: fraction of the light along the dispersion that is in
+  narrow features. Arcs are near 1, flats near 0, science in between (sky
+  lines on a continuum).
+- **floor**: the 20th percentile of the spectrum along the dispersion,
+  relative to its peak. Arcs are dark between their lines; science frames
+  have sky and object continuum.
+- **brightness**: the 99th percentile level. Flats are the brightest smooth
+  frames of a set.
+- **dominance**: share of the light in the brightest aperture. A standard
+  star puts most of the light in one fibre or slit.
+
+The frames are judged as a set. The dispersion axis comes from a
+confidence-weighted vote over the lit frames. Flats are frames close to the
+brightest smooth frame. Arc candidates are confirmed by sharing lines with
+each other. Header types are only a cross-check: when the pixels are
+unclear, the header wins, and every disagreement is logged.
+"""
+
+import numpy as np
+from scipy.ndimage import median_filter
+
+from ..detector import cosmic_ray_mask
+from ..tracing import dispersion_axis
+
+__all__ = ['frame_features', 'classify_frames', 'TYPES']
+
+TYPES = ('bias', 'dark', 'flat', 'arc', 'science', 'standard')
+
+
+def frame_features(im, rn, axis=None, gain=1.0):
+    """Features of one overscan-subtracted image (see module docstring)."""
+    im = np.asarray(im, float)
+    err = np.sqrt(rn**2 + np.maximum(im, 0)/gain)
+    cr = cosmic_ray_mask(im, err)
+    clean = np.where(cr, median_filter(im, 5, mode='nearest'), im)
+    base = np.median(clean[clean < np.percentile(clean, 50)]) if clean.size else 0.0
+    litmask = clean - base > 10*rn
+    f = {'median': float(np.median(clean)), 'p99': float(np.percentile(clean - base, 99)),
+         'lit': float(litmask.mean()), 'crs': float(cr.sum()/im.size*1e6),
+         'base': float(base)}
+    # lineness along each axis; the dispersion is the axis along which the
+    # light is smooth in flats and continuum frames
+    lin = {}
+    for ax in ('x', 'y'):
+        lin[ax], cross_ax, spec_ax = _lineness(clean if ax == 'x' else clean.T, base)
+        if ax == (axis or 'x'):
+            cross, spec = cross_ax, spec_ax
+    f['lineness_x'], f['lineness_y'] = lin['x'], lin['y']
+    if axis is None:
+        ax, conf = dispersion_axis(clean)
+        f['axis_vote'] = (ax, float(conf))
+        axis = 'x'
+    f['axis'] = axis
+    f['cross'] = cross
+    f['spec'] = spec
+    f['lineness'] = lin[axis]
+    # continuum floor: arcs are dark between their lines, science is not
+    p99s = np.percentile(spec, 99)
+    f['floor'] = float(np.percentile(spec, 20)/p99s) if p99s > 0 else 0.0
+    crow = cross - np.median(cross[cross < np.percentile(cross, 30)]) if cross.size > 3 else cross
+    # dominance: share of the cross-dispersion light in the brightest region
+    c = np.clip(crow, 0, None)
+    if c.sum() > 0:
+        k = int(np.argmax(c))
+        thr = 0.2*c[k]
+        lo = k
+        while lo > 0 and c[lo-1] > thr:
+            lo -= 1
+        hi = k
+        while hi < c.size-1 and c[hi+1] > thr:
+            hi += 1
+        f['dominance'] = float(c[lo:hi+1].sum()/c.sum())
+    else:
+        f['dominance'] = 0.0
+    return f
+
+
+def _lineness(work, base):
+    """(lineness, cross profile, spectrum) with the dispersion along axis 1."""
+    cross = np.mean(work, axis=1)
+    crow = cross - np.median(cross[cross < np.percentile(cross, 30)]) if cross.size > 3 else cross
+    lit_rows = crow > 0.3*np.max(crow) if np.max(crow) > 0 else np.zeros(cross.size, bool)
+    if lit_rows.sum() < 1:
+        lit_rows = crow >= np.percentile(crow, 90)
+    spec = np.mean(work[lit_rows], axis=0) - base
+    smooth = median_filter(spec, 31, mode='nearest')
+    q = spec - smooth
+    pos = np.sum(np.clip(q, 0, None))
+    tot = np.sum(np.clip(spec, 0, None))
+    return (float(pos/tot) if tot > 0 else 0.0), cross, spec
+
+
+def _corr(a, b, maxlag=10):
+    """Best normalized correlation of two profiles over small shifts."""
+    a = np.asarray(a, float) - np.median(a)
+    b = np.asarray(b, float) - np.median(b)
+    n = min(a.size, b.size)
+    a, b = a[:n], b[:n]
+    best = -1.0
+    for lag in range(-maxlag, maxlag+1):
+        if lag >= 0:
+            x, y = a[lag:], b[:n-lag]
+        else:
+            x, y = a[:n+lag], b[-lag:]
+        d = np.sqrt(np.sum(x*x)*np.sum(y*y))
+        if d > 0:
+            best = max(best, float(np.sum(x*y)/d))
+    return best
+
+
+def classify_frames(images, exptimes=None, header_types=None, names=None, rn=None,
+                    log=None, overrides=None):
+    """Classify a set of overscan-subtracted frames.
+
+    Parameters
+    ----------
+    images : list of 2D arrays
+    exptimes : list of float or None
+    header_types : list of str or None
+       Types suggested by the headers (cross-check only).
+    names : list of str
+    rn : float
+       Read noise in ADU (e.g. from the overscan).
+    log : DecisionLog, optional
+    overrides : dict name -> type, optional
+
+    Returns
+    -------
+    types : list of str
+    confidence : list of float
+    features : list of dict
+    axis : 'x' or 'y'
+    """
+    n = len(images)
+    names = names or ['frame{:d}'.format(i) for i in range(n)]
+    exptimes = exptimes or [None]*n
+    header_types = header_types or [None]*n
+    overrides = overrides or {}
+    if rn is None:
+        rn = float(np.median([1.4826*np.median(np.abs(np.diff(im[:, :50], axis=1)))/np.sqrt(2)
+                              for im in images]))
+    feats = [frame_features(im, rn) for im in images]
+
+    # Dispersion axis.  Flats and continuum frames are smooth along the
+    # dispersion: their lineness is near zero along one axis only.  Arcs are
+    # not smooth along either axis, so they do not vote.  Without such
+    # frames, fall back to the sharpness vote of `dispersion_axis`.
+    votes = {'x': 0.0, 'y': 0.0}
+    method = 'smoothness'
+    for f in feats:
+        if f['lit'] > 0.005 and min(f['lineness_x'], f['lineness_y']) < 0.05:
+            lx, ly = max(f['lineness_x'], 1e-3), max(f['lineness_y'], 1e-3)
+            votes['x' if lx < ly else 'y'] += abs(np.log(lx/ly))*f['lit']
+    if votes['x'] + votes['y'] == 0:
+        method = 'sharpness'
+        for f in feats:
+            if f['lit'] > 0.005:
+                ax, c = f['axis_vote']
+                votes[ax] += np.log(max(c, 1.0))*f['lit']
+    axis = 'x' if votes['x'] >= votes['y'] else 'y'
+    if log is not None:
+        tot = votes['x'] + votes['y']
+        log.add('classify', 'dispersion_axis', axis,
+                confidence=votes[axis]/tot if tot > 0 else 0.5,
+                evidence={'votes': votes, 'method': method})
+    # recompute the axis-dependent features with the common axis
+    for i, f in enumerate(feats):
+        if f['axis'] != axis:
+            g = frame_features(images[i], rn, axis=axis)
+            g['axis_vote'] = f['axis_vote']
+            feats[i] = g
+
+    types = [None]*n
+    conf = np.zeros(n)
+    evid = [dict() for _ in range(n)]
+    unlit = [i for i in range(n) if feats[i]['lit'] < 0.005]
+    lit = [i for i in range(n) if i not in unlit]
+
+    # --- unlit: bias or dark -----------------------------------------------
+    crs = np.array([feats[i]['crs'] for i in unlit])
+    for j, i in enumerate(unlit):
+        t = exptimes[i]
+        ev = {'lit': feats[i]['lit'], 'crs': feats[i]['crs'], 'exptime': t}
+        if t is not None:
+            types[i], conf[i] = ('bias', 0.95) if t <= 0.01 else ('dark', 0.9)
+        else:
+            # no exposure time: darks collect cosmic rays, biases hardly any
+            # split at the largest gap in log(cosmic-ray density)
+            lc = np.sort(np.log10(crs + 10.0))
+            gaps = np.diff(lc)
+            if crs.size > 1 and gaps.max() > 0.7:
+                cut = 10**(0.5*(lc[np.argmax(gaps)] + lc[np.argmax(gaps)+1])) - 10.0
+                types[i] = 'dark' if crs[j] > cut else 'bias'
+                conf[i] = float(min(0.9, 0.5 + 0.3*gaps.max()))
+            else:
+                types[i], conf[i] = 'bias', 0.5
+        evid[i] = ev
+
+    # --- lit frames -----------------------------------------------------------
+    if lit:
+        line = np.array([feats[i]['lineness'] for i in lit])
+        bright = np.array([feats[i]['p99'] for i in lit])
+        smooth = [i for i in lit if feats[i]['lineness'] < 0.15]
+        bmax = max([feats[i]['p99'] for i in smooth], default=np.max(bright))
+        for i in lit:
+            f = feats[i]
+            ev = {'lit': f['lit'], 'lineness': f['lineness'], 'p99': f['p99'],
+                  'dominance': f['dominance'], 'crs': f['crs'], 'exptime': exptimes[i]}
+            L = f['lineness']
+            fl = f['floor']
+            ev['floor'] = fl
+            if L > 0.6 and fl < 0.03 or (L > 0.35 and fl < 0.01):
+                types[i] = 'arc'
+                conf[i] = float(min(0.95, 0.6 + (L - 0.35) + 5*(0.03 - fl)))
+            elif L < 0.15 and f['p99'] > 0.25*bmax and f['dominance'] < 0.5:
+                types[i] = 'flat'
+                conf[i] = min(0.95, 0.5 + 0.45*(0.15 - L)/0.15)
+            elif f['dominance'] > 0.5 and L < 0.4:
+                types[i] = 'standard'
+                conf[i] = 0.6
+            else:
+                types[i] = 'science'
+                # a continuum under the lines and well away from the flats
+                conf[i] = float(np.clip(0.4 + 10*fl + 2*max(L - 0.15, 0), 0.3, 0.9))
+            evid[i] = ev
+
+        # set level: arcs share lines with each other
+        arcs = [i for i in lit if types[i] == 'arc']
+        if len(arcs) > 1:
+            for i in arcs:
+                cs = [_corr(feats[i]['spec'], feats[j]['spec']) for j in arcs if j != i]
+                evid[i]['arc_agreement'] = float(np.max(cs))
+                if np.max(cs) > 0.8:
+                    conf[i] = min(0.99, conf[i] + 0.1)
+                else:
+                    conf[i] *= 0.7
+        flats = [i for i in lit if types[i] == 'flat']
+        if len(flats) > 1:
+            for i in flats:
+                cs = [_corr(feats[i]['cross'], feats[j]['cross']) for j in flats if j != i]
+                evid[i]['flat_agreement'] = float(np.max(cs))
+                if np.max(cs) > 0.9:
+                    conf[i] = min(0.99, conf[i] + 0.1)
+
+    # --- header cross-check and overrides ------------------------------------
+    for i in range(n):
+        src = 'auto'
+        h = header_types[i]
+        if h is not None:
+            evid[i]['header'] = h
+            same = (h == types[i]) or ({h, types[i]} <= {'science', 'standard'})
+            if same:
+                conf[i] = min(0.99, conf[i] + 0.05)
+            elif conf[i] < 0.6:
+                if log is not None:
+                    log.add('classify', names[i], h, confidence=0.6, evidence=evid[i],
+                            source='header', note='pixels unclear ({:s}, {:.0%}); header used'.format(
+                                types[i], conf[i]))
+                types[i] = h
+                conf[i] = 0.6
+                continue
+            elif log is not None:
+                log.warn('classify', names[i], 'header says {:s} but the pixels say {:s} '
+                         '({:.0%}); pixels used'.format(h, types[i], conf[i]), evidence=evid[i])
+        if names[i] in overrides:
+            if log is not None:
+                log.add('classify', names[i], overrides[names[i]], confidence=1.0,
+                        evidence={'auto': types[i]}, source='override')
+            types[i] = overrides[names[i]]
+            conf[i] = 1.0
+            continue
+        if log is not None:
+            log.add('classify', names[i], types[i], confidence=conf[i], evidence=evid[i], source=src)
+    return types, [float(c) for c in conf], feats, axis

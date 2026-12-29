@@ -7,8 +7,9 @@
 
 from .lines import find_lines
 from .match import (solve_blind, ReferenceIndex, WavelengthSolution, quad_codes,
-                    fit_solution, match_lines)
+                    fit_solution, match_lines, refine_solution, transfer_solution)
 from .tilt import measure_tilt
 
 __all__ = ['find_lines', 'solve_blind', 'ReferenceIndex', 'WavelengthSolution',
-           'quad_codes', 'fit_solution', 'match_lines', 'measure_tilt']
+           'quad_codes', 'fit_solution', 'match_lines', 'measure_tilt',
+           'refine_solution', 'transfer_solution']

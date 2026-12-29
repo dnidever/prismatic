@@ -127,6 +127,8 @@ def find_lines(flux, err=None, x=None, nsigma=5.0, fwhm=None, maxlines=None,
     bright = arr[:, 6] > np.percentile(arr[:, 6], 50)
     wref = np.median(arr[bright, 4]) if np.any(bright) else fwhm
     okw = (arr[:, 4] > 0.5*wref) & (arr[:, 4] < 2.0*wref)
+    # lines cut by the ends of the spectrum have biased centres
+    okw &= (arr[:, 0] > wref) & (arr[:, 0] < n - 1 - wref)
     arr = arr[okw]
     if arr.shape[0] == 0:
         return Table(names=['x', 'x_err', 'flux', 'flux_err', 'fwhm', 'peak', 'snr', 'blend'],

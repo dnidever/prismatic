@@ -39,7 +39,7 @@ from scipy.spatial import cKDTree
 from ..aperture import SmoothFunction
 
 __all__ = ['quad_codes', 'ReferenceIndex', 'solve_blind', 'WavelengthSolution',
-           'match_lines', 'fit_solution']
+           'match_lines', 'fit_solution', 'refine_solution', 'transfer_solution']
 
 
 def quad_codes(pos, nnear):
@@ -185,18 +185,27 @@ def match_lines(xpred_wave, ref_wave, tol_wave):
     return di[keep], rj[keep]
 
 
-def fit_solution(x, wave, deg, domain, weights=None, clip=3.0, niter=3):
-    """Robust Chebyshev fit lambda(x).  Returns (SmoothFunction, good mask)."""
+def fit_solution(x, wave, deg, domain, weights=None, clip=3.0, niter=3, floor_pix=0.05):
+    """Robust Chebyshev fit lambda(x).  Returns (SmoothFunction, good mask).
+
+    Points beyond `clip` robust sigmas are dropped, but the sigma is never
+    taken below `floor_pix` pixels (a near-perfect fit must not reject good
+    lines over a few thousandths of a pixel).
+    """
     x = np.asarray(x, float)
     wave = np.asarray(wave, float)
     good = np.ones(x.size, bool)
+    if x.size >= 2 and np.ptp(x) > 0:
+        floor = floor_pix*abs(np.polyfit(x, wave, 1)[0])
+    else:
+        floor = 0.0
     deg = int(min(deg, max(x.size-2, 1)))
     for it in range(niter):
         ch = Chebyshev.fit(x[good], wave[good], deg, domain=domain,
                            w=None if weights is None else weights[good])
         r = wave - ch(x)
         mad = 1.4826*np.median(np.abs(r[good])) + 1e-12
-        new = np.abs(r) < clip*max(mad, 1e-9)
+        new = np.abs(r) < clip*max(mad, floor, 1e-9)
         if np.array_equal(new, good) or new.sum() < deg+2:
             break
         good = new
@@ -348,7 +357,7 @@ def solve_blind(x, ref, flux=None, x_err=None, domain=None, deg=4, nnear=6, tol=
             continue
         if verbose:
             print('  try', len(tried), 'score', scores[k], '->', sol)
-        _significance(sol, x.size, rw, domain, tol_pix, len(hyp))
+        _significance(sol, x.size, rw, domain, tol_pix, a.size)
         if best is None or sol.meta['logp'] < best.meta['logp']:
             best = sol
         # stop early once a solution is far beyond chance and covers most lines
@@ -365,8 +374,8 @@ def _significance(sol, nlines, rw, domain, tol_pix, nhyp, threshold=1e-3):
 
     Each detected line lands within +-tol of some reference line at random
     with probability p = 2 tol |dlambda/dx| rho (rho the reference density).
-    The lines that fix the polynomial's coefficients match by construction,
-    so they are not counted.  p_false multiplies by the number of hypotheses
+    The four lines of the seed pattern match by construction, so they are
+    not counted.  p_false multiplies by the number of hypotheses
     tested (look-elsewhere), and the solution is called reliable if p_false
     is below `threshold`.
     """
@@ -381,9 +390,11 @@ def _significance(sol, nlines, rw, domain, tol_pix, nhyp, threshold=1e-3):
     pi = np.clip(2*tol_pix*disp*nnear/(2*h), 0, 1)[inref]
     n = int(inref.sum())
     p1 = float(np.clip(pi.mean() if n else 1.0, 1e-12, 1.0))
-    ncoef = len(sol.function.to_dict().get('coef', [0, 0]))
-    k = sol.nmatch - ncoef
-    n = max(n - ncoef, 1)
+    # the four lines of the pattern that seeded the solution match by
+    # construction, so they do not count (as in astrometry.net)
+    nseed = 4
+    k = max(sol.nmatch, sol.meta.get('nmatch_all', 0)) - nseed
+    n = max(n - nseed, 1)
     logp = float(binom.logsf(k-1, n, p1)) if k > 0 else 0.0
     sol.meta['p_line'] = p1
     sol.meta['logp'] = logp
@@ -391,6 +402,35 @@ def _significance(sol, nlines, rw, domain, tol_pix, nhyp, threshold=1e-3):
     sol.meta['nhypotheses'] = int(nhyp)
     sol.meta['p_false'] = float(min(1.0, np.exp(logp + np.log(max(nhyp, 1)))))
     sol.meta['reliable'] = bool(sol.meta['p_false'] < threshold)
+
+
+def _fit_best_degree(x, wave, maxdeg, domain, cap_pix=0.3):
+    """Robust fit with the degree (1..maxdeg) chosen by the BIC.
+
+    Extra terms that the lines do not need make the solution swing beyond
+    the outermost lines, so the lowest adequate degree is preferred.  All
+    degrees are judged on the same lines, with residuals capped at
+    `cap_pix` pixels (a truncated-quadratic loss), so a fit that clips a
+    line does not look better for it.
+    """
+    x = np.asarray(x, float)
+    wave = np.asarray(wave, float)
+    n = x.size
+    disp = abs(np.polyfit(x, wave, 1)[0]) if n >= 2 and np.ptp(x) > 0 else 1.0
+    cap = cap_pix*disp
+    best = None
+    for d in range(1, int(maxdeg)+1):
+        if n <= d + 2:
+            break
+        f, g = fit_solution(x, wave, d, domain)
+        r = wave - f(x)
+        rss = max(float(np.sum(np.minimum(r**2, cap**2))), 1e-30)
+        bic = n*np.log(rss/n) + (d+1)*np.log(n)
+        if best is None or bic < best[0] - 2.0:
+            best = (bic, f, g)
+    if best is None:
+        return fit_solution(x, wave, 1, domain)
+    return best[1], best[2]
 
 
 def _plausible(func, domain, a0, maxratio=3.0):
@@ -406,7 +446,7 @@ def _plausible(func, domain, a0, maxratio=3.0):
 
 
 def _grow(x, rw, a, b, xc, domain, deg, tol_pix, window, start=0.04, step=0.1,
-          tol_min=0.05):
+          tol_min=0.05, crowd=3.0):
     """Grow a local linear hypothesis into a full solution.
 
     Starts from the lines within +-start*span of the pattern and widens the
@@ -431,6 +471,8 @@ def _grow(x, rw, a, b, xc, domain, deg, tol_pix, window, start=0.04, step=0.1,
     prev = None
     alt = None
     maxtol = max(3.0, 4*tol_pix)
+    gaps = np.diff(rw)
+    near = np.minimum(np.concatenate([[np.inf], gaps]), np.concatenate([gaps, [np.inf]]))
     excluded = np.zeros(x.size, bool)
     for it in range(300):
         lo, hi = max(flo - g, domain[0]), min(fhi + g, domain[1])
@@ -445,8 +487,13 @@ def _grow(x, rw, a, b, xc, domain, deg, tol_pix, window, start=0.04, step=0.1,
         idx = np.nonzero(inwin)[0][di]
         if idx.size < 3:
             return None
+        # leave out lines blended in the reference while growing, as long as
+        # enough isolated ones remain
+        iso = near[rj] > crowd*disp[idx]
+        if iso.sum() >= 6:
+            idx, rj = idx[iso], rj[iso]
         d = int(min(deg, max(1, (idx.size-1)//2)))
-        nfunc, good = fit_solution(x[idx], rw[rj], d, domain, clip=3.0)
+        nfunc, good = fit_solution(x[idx], rw[rj], d, domain, clip=3.0, floor_pix=0.02)
         # The new lines must not disturb the fit of the lines matched before:
         # a wrong match across a gap bends the polynomial to fit it, which
         # shows up as larger residuals of the old lines.  Then the new lines
@@ -492,16 +539,28 @@ def _grow(x, rw, a, b, xc, domain, deg, tol_pix, window, start=0.04, step=0.1,
         order = np.array(sorted(prev))
         sel = np.searchsorted(idx, order)
         prev_wave = rw[rj][sel]
+    return _finalize(x, rw, func, domain, deg, tol_pix, a, near, crowd, tol_min)
+
+
+def _finalize(x, rw, func, domain, deg, tol_pix, a, near, crowd=3.0, tol_min=0.05):
+    """Final passes from a solution that covers the domain (see `_grow`)."""
     # final passes over everything at full degree; the tolerance shrinks
     # towards a few times the residual scatter, which removes chance matches
     # picked up while extrapolating (they bias the fit, so do it gradually)
+    # (reference lines with a neighbour within `crowd` pixels are blended in
+    # the lamp, so their measured centroids are pulled: they are left out
+    # of the final fits when enough isolated lines remain)
     tol = tol_pix
     for it in range(12):
         disp = np.abs(func.derivative(x))
         di, rj = match_lines(func(x), rw, tol*disp)
         if di.size < 4:
             return None
-        func, good = fit_solution(x[di], rw[rj], min(deg, max(1, di.size//4)), domain)
+        iso = near[rj] > crowd*disp[di]
+        if iso.sum() >= max(2*(deg+1), 8):
+            di, rj = di[iso], rj[iso]
+        # degree chosen by the BIC, up to one coefficient per two lines
+        func, good = _fit_best_degree(x[di], rw[rj], min(deg, max(1, (di.size-2)//2)), domain)
         if not _plausible(func, domain, a):
             return None
         r = (rw[rj] - func(x[di]))/disp[di]
@@ -511,5 +570,132 @@ def _grow(x, rw, a, b, xc, domain, deg, tol_pix, window, start=0.04, step=0.1,
             break
         tol = new
     di, rj = di[good], rj[good]
+    # Leave-one-out check: with few lines a single wrong match bends the fit
+    # enough to hide in a 3-sigma clip, but it stands out when the fit is
+    # made without it.
+    ncoef = len(func.to_dict().get('coef', [0, 0]))
+    while di.size > ncoef + 3:
+        dsp = np.abs(func.derivative(x[di]))
+        loo = np.zeros(di.size)
+        for m in range(di.size):
+            keep = np.arange(di.size) != m
+            f_m, _ = fit_solution(x[di][keep], rw[rj][keep], ncoef-1, domain, niter=1)
+            loo[m] = abs(rw[rj][m] - f_m(x[di][m]))/dsp[m]
+        worst = int(np.argmax(loo))
+        rest = np.delete(loo, worst)
+        scale = max(1.4826*np.median(rest), tol_min)
+        if loo[worst] < 5*scale:
+            break
+        di, rj = np.delete(di, worst), np.delete(rj, worst)
+        func, _ = fit_solution(x[di], rw[rj], ncoef-1, domain, niter=1)
+    # all lines that match the final solution (blended ones included) count
+    # towards its significance
+    disp = np.abs(func.derivative(x))
+    dall, rall = match_lines(func(x), rw, tol*disp)
     return WavelengthSolution(func, x[di], rw[rj], nlines=x.size, tol=tol_pix,
-                              meta={'deg': deg, 'xall': x})
+                              meta={'deg': deg, 'xall': x, 'nmatch_all': int(dall.size),
+                                    'tol_final': float(tol)})
+
+
+def refine_solution(x, ref, guess, domain, deg=4, tol_pix=None, x_err=None, tol_start=1.5,
+                    nhyp=1, crowd=3.0):
+    """Wavelength solution starting from an approximate one (no blind search).
+
+    Parameters
+    ----------
+    x : detected line positions
+    ref : ReferenceIndex or array of wavelengths
+    guess : callable lambda(x) (e.g. from another aperture, shifted)
+    nhyp : int
+       Number of guesses tried (for the false-alarm probability).
+    tol_start : float
+       Initial match tolerance in pixels (the guess's accuracy).
+
+    Returns WavelengthSolution or None.
+    """
+    if not isinstance(ref, ReferenceIndex):
+        ref = ReferenceIndex(ref)
+    rw = ref.wave
+    x = np.sort(np.asarray(x, float))
+    if tol_pix is None:
+        tol_pix = 0.3
+        if x_err is not None:
+            xe = np.asarray(x_err, float)
+            xe = xe[np.isfinite(xe)]
+            if xe.size:
+                tol_pix = max(0.3, 3*np.median(xe))
+    gaps = np.diff(rw)
+    near = np.minimum(np.concatenate([[np.inf], gaps]), np.concatenate([gaps, [np.inf]]))
+    xs = np.linspace(domain[0], domain[1], 50)
+    func = SmoothFunction.poly(Chebyshev.fit(xs, guess(xs), min(deg, 5), domain=domain).coef, domain)
+    a0 = float(func.derivative(0.5*(domain[0]+domain[1])))
+    # a few passes from the loose starting tolerance down to tol_pix
+    for tol in np.geomspace(tol_start, tol_pix, 4):
+        disp = np.abs(func.derivative(x))
+        di, rj = match_lines(func(x), rw, tol*disp)
+        if di.size < 4:
+            return None
+        func, good = _fit_best_degree(x[di], rw[rj], min(deg, max(1, (di.size-2)//2)), domain)
+        if not _plausible(func, domain, a0):
+            return None
+    sol = _finalize(x, rw, func, domain, deg, tol_pix, a0, near, crowd)
+    if sol is None:
+        return None
+    _significance(sol, x.size, rw, domain, tol_pix, nhyp)
+    sol.meta['method'] = 'guess'
+    return sol
+
+
+def transfer_solution(ref_s, ref_flux, ref_func, s, flux, x, ref, domain, x_err=None,
+                      deg=4, maxlag=None, npeaks=3, fwhm=2.5):
+    """Wavelength solution of an aperture from a solved one with a similar arc.
+
+    The two arc spectra are cross-correlated in s.  Each of the `npeaks`
+    best lags gives a guess lambda(s) = ref_func(s + lag), refined with
+    `refine_solution`.  The look-elsewhere factor is the number of
+    independent lags searched (range / fwhm), not the size of a blind search,
+    so far fewer lines are needed for a reliable answer.
+
+    Parameters
+    ----------
+    ref_s, ref_flux : arc spectrum of the solved aperture
+    ref_func : its wavelength solution lambda(s)
+    s, flux : arc spectrum of this aperture
+    x : detected line positions in this aperture
+    """
+    if not isinstance(ref, ReferenceIndex):
+        ref = ReferenceIndex(ref)
+    L = max(domain[1], np.max(ref_s))
+    grid = np.arange(-np.ceil(L), np.ceil(L) + 1.0)
+    def prep(ss, ff):
+        ff = np.nan_to_num(np.asarray(ff, float))
+        g = np.interp(grid, ss, ff, left=0.0, right=0.0)
+        g = g - np.median(g[g != 0]) if np.any(g != 0) else g
+        return np.clip(g, 0, None)
+    a = prep(ref_s, ref_flux)
+    b = prep(s, flux)
+    cc = np.correlate(b, a, mode='full')            # cc[k]: b shifted against a
+    lags = np.arange(-grid.size + 1, grid.size)
+    if maxlag is None:
+        maxlag = 0.75*L
+    okl = np.abs(lags) <= maxlag
+    cc = np.where(okl, cc, -np.inf)
+    cand = []
+    order = np.argsort(cc)[::-1]
+    for k in order:
+        if not np.isfinite(cc[k]) or len(cand) >= npeaks:
+            break
+        if all(abs(lags[k] - c) > 3*fwhm for c in cand):
+            cand.append(int(lags[k]))
+    nhyp = max(int(2*maxlag/fwhm), 1)
+    best = None
+    for lag in cand:
+        # b(t) ~ a(t - lag): a line at s in this aperture is at s - lag in the reference
+        guess = (lambda ss, lag=lag: ref_func(np.asarray(ss) - lag))
+        sol = refine_solution(x, ref, guess, domain, deg=deg, x_err=x_err, nhyp=nhyp)
+        if sol is None:
+            continue
+        sol.meta['lag'] = lag
+        if best is None or sol.meta['logp'] < best.meta['logp']:
+            best = sol
+    return best

@@ -1,0 +1,56 @@
+"""Group frames by instrument setup from what the pixels look like.
+
+Frames of different shape never share a setup.  Within a shape, flats are
+grouped by their cross-dispersion profile (where the apertures are), and
+each arc and science frame joins the flat group whose profile it matches
+best.  Biases and darks are shared by every setup of the same shape.
+"""
+
+import numpy as np
+
+from .frames import _corr
+
+__all__ = ['group_setups']
+
+
+def group_setups(types, feats, shapes, threshold=0.8, log=None, names=None):
+    """Returns a list of setups, each a dict of type -> list of frame indices."""
+    n = len(types)
+    names = names or [str(i) for i in range(n)]
+    setups = []
+    for shape in sorted(set(map(tuple, shapes))):
+        idx = [i for i in range(n) if tuple(shapes[i]) == shape]
+        flats = [i for i in idx if types[i] == 'flat']
+        groups = []
+        for i in flats:
+            for g in groups:
+                if _corr(feats[i]['cross'], feats[g[0]]['cross'], maxlag=5) > threshold:
+                    g.append(i)
+                    break
+            else:
+                groups.append([i])
+        if not groups:
+            groups = [[]]
+        sets = [{'shape': shape, 'flat': g, 'arc': [], 'science': [], 'standard': [],
+                 'bias': [i for i in idx if types[i] == 'bias'],
+                 'dark': [i for i in idx if types[i] == 'dark']} for g in groups]
+        for i in idx:
+            t = types[i]
+            if t not in ('arc', 'science', 'standard'):
+                continue
+            if len(sets) == 1 or not sets[0]['flat']:
+                k = 0
+            else:
+                # arcs light the apertures sparsely; compare where light falls
+                score = [max(_corr(feats[i]['cross'], feats[j]['cross'], maxlag=5)
+                             for j in s['flat']) for s in sets]
+                k = int(np.argmax(score))
+            sets[k][t].append(i)
+        for k, s in enumerate(sets):
+            if log is not None:
+                log.add('setup', 'setup{:d}'.format(len(setups)+1),
+                        {t: [names[i] for i in s[t]] for t in ('flat', 'arc', 'science',
+                                                               'standard', 'bias', 'dark')},
+                        evidence={'shape': list(shape)})
+            setups.append(s)
+    return setups
