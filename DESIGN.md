@@ -240,6 +240,7 @@ Milestone 6 (same branch, 2026-12-29) added the automatic layer: `prismatic.redu
 - **classify** (stage 1: features plus rules):
   - Features: lit fraction, cosmic-ray density, lineness along the dispersion, continuum floor, brightness, and dominance of one aperture.
   - Frames are judged as a set. The dispersion axis comes from a vote of frames that are smooth along one axis (arcs don't vote). The bias/dark split uses the largest gap in cosmic-ray density when there are no exposure times. Arcs must agree with each other.
+  - Science frames whose faint object is swamped by sky lines can pass the arc rule. Arc candidates are therefore grouped by shared lines, and a group with many more cosmic rays than the cleanest group is science (found 2026-12-29 on one of eight synthetic nights; afterwards 128/128 frames correct).
   - Headers are a cross-check: they win only when the pixels are unclear, and every disagreement is logged.
   - `group_setups` groups frames by shape, then by flat cross-profiles.
 - **pipeline**:

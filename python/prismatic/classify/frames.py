@@ -100,6 +100,25 @@ def _lineness(work, base):
     return (float(pos/tot) if tot > 0 else 0.0), cross, spec
 
 
+def _groups(items, linked):
+    """Connected groups of `items` under the pairwise test `linked(i, j)`."""
+    parent = {i: i for i in items}
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for a, i in enumerate(items):
+        for j in items[a+1:]:
+            if root(i) != root(j) and linked(i, j):
+                parent[root(i)] = root(j)
+    out = {}
+    for i in items:
+        out.setdefault(root(i), []).append(i)
+    return list(out.values())
+
+
 def _corr(a, b, maxlag=10):
     """Best normalized correlation of two profiles over small shifts."""
     a = np.asarray(a, float) - np.median(a)
@@ -234,7 +253,24 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
                 conf[i] = float(np.clip(0.4 + 10*fl + 2*max(L - 0.15, 0), 0.3, 0.9))
             evid[i] = ev
 
-        # set level: arcs share lines with each other
+        # set level: frames dominated by sky lines can pass the arc rule
+        # (faint object, bright sky).  Group the arc candidates by shared
+        # lines; arcs are short exposures with few cosmic rays, so a group
+        # whose lines differ from the cleanest group's and that collects many
+        # cosmic rays is science.
+        arcs = [i for i in lit if types[i] == 'arc']
+        if len(arcs) > 1:
+            groups = _groups(arcs, lambda i, j: _corr(feats[i]['spec'], feats[j]['spec']) > 0.8)
+            if len(groups) > 1:
+                gcr = [float(np.median([feats[i]['crs'] for i in g])) for g in groups]
+                k0 = int(np.argmin(gcr))
+                for k, g in enumerate(groups):
+                    if k != k0 and gcr[k] > max(5*gcr[k0] + 20, 100):
+                        for i in g:
+                            types[i] = 'science'
+                            conf[i] = 0.8
+                            evid[i]['note'] = ('lines differ from the arcs and {:.0f} cosmic rays '
+                                               'per Mpix (arcs {:.0f}): sky lines'.format(gcr[k], gcr[k0]))
         arcs = [i for i in lit if types[i] == 'arc']
         if len(arcs) > 1:
             for i in arcs:

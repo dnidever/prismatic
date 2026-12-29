@@ -92,6 +92,18 @@ def test_cosmic_ray_mask():
     assert cr.sum() <= len(hits) + 2 + 2
 
 
+@pytest.mark.parametrize('seed', [1, 2, 3])
+def test_classify_sky_dominated_science(tmp_path, seed):
+    # in some nights the faint object is swamped by sky lines and the science
+    # frames pass the arc rule; they are told apart by their different lines
+    # and their cosmic rays (slit night seed 3 failed before this was added)
+    d = str(tmp_path/'n')
+    truth = simulate_night(d, kind='slit', seed=seed, headers='none')
+    fr, sec, ims = _prepared(d)
+    types, conf, feats, axis = classify_frames(ims, names=[f.name for f in fr], rn=sec['noise'])
+    assert types == truth['types']
+
+
 @pytest.mark.parametrize('which', ['fiber', 'slit'])
 def test_classify_without_headers(which, fiber_night, slit_night):
     d, truth = fiber_night if which == 'fiber' else slit_night

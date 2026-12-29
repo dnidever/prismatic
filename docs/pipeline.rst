@@ -37,13 +37,13 @@ subtracted, are:
 
 ``lit``
     The fraction of pixels well above the read noise.
-``crdens``
-    Cosmic rays per pixel (from single-frame detection).
+``crs``
+    Cosmic rays per million pixels (from single-frame detection).
 ``lineness``
     How peaked the light is along the dispersion axis: the fraction of the
-    spectrum's variance at small scales.
+    spectrum's light that sits above a 31-pixel running median.
 ``floor``
-    The 20th percentile of the spectrum relative to its 99th: the continuum under
+    The 20th percentile of the spectrum relative to its peak: the continuum under
     the lines.
 ``p99``
     The brightness.
@@ -56,7 +56,9 @@ confidence. Frames are then judged together:
 * the dispersion axis comes from a vote of frames that are smooth along one axis;
 * biases and darks are separated by exposure time, or by the largest gap in
   cosmic-ray density when there are no exposure times;
-* arcs must share line positions;
+* arcs must share line positions. Arc candidates whose lines differ from the
+  cleanest group's, and which carry many cosmic rays, are science frames
+  dominated by sky lines;
 * flats must look like each other.
 
 Header types are compared last. When the pixels are clear, a disagreement is
