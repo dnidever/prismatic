@@ -1,14 +1,14 @@
 """Front end of the linear extraction: extract(image, apertures, ...).
 
 Boxcar, Horne/Marsh optimal and joint multi-aperture extraction are the
-same linear model with different choices:
+same linear model with different choices::
 
-| method    | profile                 | weights | apertures       | rejection |
-|-----------|-------------------------|---------|-----------------|-----------|
-| 'boxcar'  | flat inside a window    | uniform | one at a time   | no        |
-| 'optimal' | the aperture's profile  | 1/var   | one at a time   | yes       |
-| 'joint'   | the aperture's profile  | 1/var   | overlaps solved | yes       |
-|           |                         |         | together        |           |
+    | method    | profile                 | weights | apertures       | rejection |
+    |-----------|-------------------------|---------|-----------------|-----------|
+    | 'boxcar'  | flat inside a window    | uniform | one at a time   | no        |
+    | 'optimal' | the aperture's profile  | 1/var   | one at a time   | yes       |
+    | 'joint'   | the aperture's profile  | 1/var   | overlaps solved | yes       |
+    |           |                         |         | together        |           |
 
 A sky (or local background) can be fitted at the same time: a B-spline in
 s, the coordinate along lines of constant wavelength, times Legendre

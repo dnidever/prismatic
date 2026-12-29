@@ -227,7 +227,7 @@ class Aperture:
         return self.to_pixel(self.wave_to_s(wave), u)
 
     def jacobian(self, s, u, h=1e-3):
-        """|d(x,y)/d(s,u)|: pixel area per unit s per unit u."""
+        """``|d(x,y)/d(s,u)|``: pixel area per unit s per unit u."""
         s = np.asarray(s, float)
         u = np.asarray(u, float)
         x1, y1 = self.to_pixel(s+h, u)

@@ -2,7 +2,7 @@
 
 Nothing here assumes the trace runs along x, along y, or is single-valued in
 either.  The curve is a cubic B-spline (x(s), y(s)) in the distance s along
-the curve, so |dC/ds| = 1 to within a small tolerance.  Polynomial traces
+the curve, so ``|dC/ds| = 1`` to within a small tolerance.  Polynomial traces
 y = p(x) or x = p(y) are built as special cases by sampling the polynomial.
 
 Pixel convention used throughout Prismatic: pixel image[iy, ix] has its centre

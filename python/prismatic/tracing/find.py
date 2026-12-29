@@ -9,8 +9,8 @@
 3. The image is cut into bins along the dispersion axis.  In each bin the
    cross-dispersion profile is searched for peaks (fibres) or for rising and
    falling edges (slits), and these are linked from bin to bin into chains.
-4. Fibre chains become `Trace`s (centreline + Gaussian width); slit chains
-   are paired into `Aperture`s with lower and upper edges.
+4. Fibre chains become `Trace` objects (centreline + Gaussian width); slit chains
+   are paired into `Aperture` objects with lower and upper edges.
 5. `refine_traces` then measures the centre and width of each trace again
    from the pixels themselves, with a pixel-integrated Gaussian, in short
    stretches along the trace.

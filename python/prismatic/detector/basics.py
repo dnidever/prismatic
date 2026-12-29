@@ -45,11 +45,11 @@ def find_overscan(image, maxfrac=0.2, nsig=8.0, others=None):
 
     Returns
     -------
-    dict with
-       'data'      (slice_y, slice_x) of the light-sensitive area
-       'overscan'  list of (axis, slice) strips: axis 1 = columns at the left
-                   or right edge, axis 0 = rows at the bottom or top
-       'level', 'noise'  bias level and read noise (ADU) in the strips
+    dict
+       'data': (slice_y, slice_x) of the light-sensitive area;
+       'overscan': list of (axis, slice) strips (axis 1 = columns at the left
+       or right edge, axis 0 = rows at the bottom or top);
+       'level', 'noise': bias level and read noise (ADU) in the strips.
     """
     im = np.asarray(image, float)
     ny, nx = im.shape
