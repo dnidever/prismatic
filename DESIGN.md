@@ -193,6 +193,18 @@ What the tests showed:
 
 Not yet: profile fitting from the data (traced widths are still used as given), the decorrelated / resolution-matrix output, a global scattered-light background, and speed work for large detectors (the tile loop is Python).
 
+Milestone 4 (same branch, 2026-12-29) added `prismatic.tracing.find_apertures(flat)`, which finds apertures with no instrument information (synthetic data only so far):
+
+- **Dispersion direction**: the image is averaged along each axis; the profile across the dispersion has sharp features (fibre peaks, slit edges) and the one along it does not. The ratio is kept as a confidence (about 12 for the fibre test flat, 1.5 for slits).
+- **Fibre or slit**: from the median width of the bright regions in a central cross-section (wider than 10 px means slits).
+- **Fibres**: peaks in binned columns (sub-pixel log-parabola centres), linked from bin to bin by predicted position, then a smoothing centreline. `refine_traces` re-measures centre and width in 25 px stretches with a pixel-integrated Gaussian (intrinsic width, not the pixel-smoothed one), narrowing the window when a neighbour is close. `trim_ends` cuts each trace where the light along it falls to half of the level just inside.
+- **Slits**: rising and falling edges of the cross-section (local noise threshold, since Poisson noise on a bright slit top otherwise gives false edges), linked the same way, paired into slits with no other rising edge between; edges become lower(s), upper(s) relative to the mid-line centreline.
+- Results in `ApertureSet.meta`: axis, axis confidence, kind, median width (the start of the decision log).
+
+On synthetic flats: 12 curved fibres of varying width and throughput, all found in both orientations, centres median 0.004 px (95th percentile below 0.06 px), widths within 1.5%. Short fibres end within 1 px, and a dead fibre is correctly not found. Strongly curved echelle-like orders with growing spacing are found too. Six slitlets of different lengths and spectral coverage, in both orientations, have edges within 0.15 px and ends within 1.5 px. A single 220 px long slit is found. End to end, traces found on a flat then used to extract a science frame give unit-scatter, unbiased errors (std 1.00, mean 0.00).
+
+Not yet: real data; fibres blended enough that the single-trace refinement window is too narrow; slit illumination along u; finding objects inside slits (an object profile for slit extraction); tilts (milestone 5).
+
 ## 11. Milestones
 
 1. **Clean base**: package imports, modern packaging, test suite running, current behaviour kept on a branch for reference.
