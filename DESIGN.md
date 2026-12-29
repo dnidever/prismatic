@@ -261,14 +261,18 @@ Results on synthetic nights:
 - About 50 s (fibre) and 120 s (slit) on the Mac.
 - A wrong IMAGETYP is caught and logged; overrides win.
 
+Also added on the same night:
+- `prismatic.calib`: fibre throughputs from the flat (each fibre against the median of all fibres at the same wavelength) and sky subtraction. Sky fibres are found as the faintest group after correction, or can be given as an override. The sky model is a B-spline in wavelength fitted to all sky-fibre samples together; the fibres' different sub-pixel phases make it finer than one fibre's sampling (Kelson 2003). Throughputs are exact to 0.1%, sky-fibre residuals are below 1%, and object fluxes after correction agree across fibres to 1–3%.
+- Two noise fixes found this way. First, the dark is now a smooth model plus significant hot pixels: subtracting the raw dark scaled ×3 added noise the error model didn't know about, which caused about 2,400 false rejections per frame. Second, the science frames get a second extraction pass with errors from the model, because errors from the data weight low pixels up and bias faint fluxes low.
+- A `prismatic` command: `reduce`, `classify`, `simulate`.
+
 Not yet:
 - real data;
-- flat fielding (only throughputs are measured) and sky subtraction across fibres (sky fibres are found but not used);
+- pixel flats and slit illumination (fibre throughputs only);
 - several objects per slit;
 - the learned classifier (stage 2);
 - twilight flats as a separate type;
-- multiple amplifiers;
-- a command-line tool.
+- multiple amplifiers.
 
 ## 11. Milestones
 

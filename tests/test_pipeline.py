@@ -203,3 +203,42 @@ def test_reduce_without_linelist(fiber_night):
     assert 'solutions' not in R.setups[0]
     assert R.log.find('wavecal', 'linelist')[0]['source'] == 'default'
     assert len(R.spectra) == 3
+
+
+def test_fiber_flat_and_sky(fiber_night):
+    d, truth = fiber_night
+    R = reduce(d, linelist=truth['linelist'])
+    s = R.setups[0]
+    thr = np.array(truth['throughput'])
+    order = [_match(truth, ap) for ap in s['apertures']]
+    for j, k in enumerate(order):
+        assert np.nanmedian(s['throughput'][j]) == pytest.approx(thr[k]/np.median(thr), rel=0.01)
+    sci = [f for f, t in zip(truth['files'], truth['types']) if t == 'science'][0]
+    cal = R.calibrated[sci]
+    true_sky = sorted(j for j, k in enumerate(order) if truth['objects'][k] is None)
+    assert sorted(sp_i for sp_i, sp in enumerate(cal) if sp.meta['sky_fiber']) == true_sky
+    ratios = []
+    for j, (sp, k) in enumerate(zip(cal, order)):
+        f = sp.flux/sp.width
+        if truth['objects'][k] is None:
+            # sky fibres: nothing left but noise
+            assert abs(np.nanmedian(f[20:-20])) < 1.0
+            continue
+        lam = sp.wave
+        a = np.ones_like(lam)
+        for w in (4861.3, 5175.0, 5892.9, 6562.8, 8542.1, 8662.1):
+            a -= 0.4*np.exp(-0.5*((lam - w)/3.0)**2)
+        expect = truth['objects'][k]*(lam/6000.)**-1*a*15/truth['gain']
+        ratios.append(np.nanmedian(f[20:-20]/expect[20:-20]))
+    # after flat-fielding all fibres share one throughput (the median)
+    assert np.allclose(ratios, np.median(thr), rtol=0.05)
+
+
+def test_cli(tmp_path, fiber_night):
+    from prismatic.cli import main
+    d, truth = fiber_night
+    assert main(['classify', d]) == 0
+    np.savetxt(str(tmp_path/'lines.txt'), truth['linelist'])
+    assert main(['reduce', d, '-o', str(tmp_path/'out'), '--linelist', str(tmp_path/'lines.txt')]) == 0
+    assert os.path.exists(str(tmp_path/'out'/'decisions.json'))
+    assert any(n.startswith('skysub_') for n in os.listdir(str(tmp_path/'out')))

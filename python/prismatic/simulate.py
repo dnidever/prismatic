@@ -145,7 +145,8 @@ def simulate_night(outdir, kind='fiber', shape=(256, 1024), naper=8, seed=0,
         # pixels across an aperture: spectra below are per pixel, so light
         # filling a wide slit is spread over more of them
         if kind == 'fiber':
-            return np.sqrt(2*np.pi)*float(ap.sigma(0.0))
+            # a fibre's total light does not depend on its image width
+            return np.sqrt(2*np.pi)*1.5
         return float(ap.upper(0.0) - ap.lower(0.0))
 
     def render(spec_of_lam, which=None, perpix=True):
@@ -241,7 +242,7 @@ def simulate_night(outdir, kind='fiber', shape=(256, 1024), naper=8, seed=0,
              'readnoise': readnoise, 'naper': naper, 'apertures': truth_aps,
              'shifts': [float(s) for s in shifts], 'lam0': lam0, 'disp': disp,
              'linelist': [float(w) for w in linew], 'linestrength': [float(s) for s in lines],
-             'objects': obj_info}
+             'objects': obj_info, 'throughput': [float(v) for v in thr]}
     with open(os.path.join(outdir, 'truth.json'), 'w') as f:
         json.dump(truth, f)
     truth['lam_of_x'] = lam_of_x

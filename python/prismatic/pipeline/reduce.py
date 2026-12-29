@@ -52,6 +52,8 @@ class Reduction:
        origin = (y0, x0) of that section in the raw frame.
     setups : list of dict (apertures, master flat/arc, arc spectra, solutions)
     spectra : dict frame name -> Extraction
+    calibrated : dict frame name -> list of Spectrum (fibres: throughput
+       corrected and sky subtracted; `sky` holds the subtracted sky)
     """
 
     def __init__(self):
@@ -62,6 +64,7 @@ class Reduction:
         self.detector = {}
         self.setups = []
         self.spectra = {}
+        self.calibrated = {}
 
     def frame_table(self):
         from astropy.table import Table
@@ -107,6 +110,19 @@ class Reduction:
             if aps is not None:
                 aps.write(os.path.join(outdir, 'apertures_setup{:d}.fits'.format(k+1)),
                           overwrite=overwrite)
+        for name, sps in self.calibrated.items():
+            from astropy.io import fits
+            base = os.path.splitext(os.path.basename(name))[0]
+            hl = [fits.PrimaryHDU()]
+            for sp in sps:
+                tb = sp.to_table()
+                if sp.sky is not None:
+                    tb['sky'] = sp.sky
+                h = fits.BinTableHDU(tb, name='SPEC{}'.format(sp.id))
+                h.header['SKYFIB'] = bool(sp.meta.get('sky_fiber'))
+                hl.append(h)
+            fits.HDUList(hl).writeto(os.path.join(outdir, 'skysub_' + base + '.fits'),
+                                     overwrite=overwrite)
         for name, ex in self.spectra.items():
             base = os.path.splitext(os.path.basename(name))[0]
             if base.endswith('.fits'):
@@ -130,7 +146,8 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
        Lamp line wavelengths (or a file with one wavelength per line, first
        column).  Without one, wavelengths are not solved (logged).
     overrides : dict, optional
-       Frame name -> type, and/or {'gain': g, 'readnoise': r, 'kind': 'fiber'|'slit'}.
+       Frame name -> type, and/or {'gain': g, 'readnoise': r, 'kind': 'fiber'|'slit',
+       'sky_fibers': [indices]}.
     outdir : str, optional
        Write products there.
 
@@ -203,9 +220,10 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
     if idx['dark']:
         dt = [frames[i].exptime for i in idx['dark']]
         if all(t for t in dt):
-            dark_rate = combine([ims[i]/frames[i].exptime for i in idx['dark']], method='median')
+            raw_rate = combine([ims[i]/frames[i].exptime for i in idx['dark']], method='median')
+            dark_rate, nhot = _dark_model(raw_rate, rn, [frames[i].exptime for i in idx['dark']])
             log.add('detector', 'dark', 'rate from {:d} darks'.format(len(dt)),
-                    evidence={'median_rate': float(np.median(dark_rate))})
+                    evidence={'median_rate': float(np.median(dark_rate)), 'hot_pixels': nhot})
             for i, f in enumerate(frames):
                 if types[i] not in ('bias', 'dark') and f.exptime and ims[i].shape == dark_rate.shape:
                     ims[i] = ims[i] - dark_rate*f.exptime
@@ -268,11 +286,8 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
             log.warn('apertures', tag, 'no apertures found in the flat')
             R.setups.append(s)
             continue
-        # throughput from the flat (relative, per aperture)
-        fex = extract(flat, aps, err=ferr, method='boxcar')
-        thr = np.array([np.nanmedian(sp.flux/sp.width) for sp in fex])
-        s['flat_spectra'] = fex
-        s['throughput'] = thr/np.nanmedian(thr)
+        # the flat extracted like the science frames (for throughputs)
+        s['master_flat_err'] = ferr
         # arcs
         if s['arc']:
             arc = combine([ims[i] for i in s['arc']], method='median' if len(s['arc']) > 2 else 'mean')
@@ -286,6 +301,14 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
                 s['solutions'] = _solve_all(aex, aps, ref, log, tag)
         else:
             log.warn('wavecal', tag, 'no arc frames')
+        # fibre throughputs from the flat, now that wavelengths are known
+        if s['kind'] == 'fiber':
+            from ..calib import fiber_throughput
+            fex = extract(flat, aps, err=ferr, method='joint')
+            s['flat_spectra'] = fex
+            s['throughput'] = fiber_throughput(fex)
+            log.add('flat', tag, 'fibre throughputs',
+                    evidence={'median': [float(np.nanmedian(x)) for x in s['throughput']]})
         # science and standards
         for i in s['science'] + s['standard']:
             im = ims[i]
@@ -295,9 +318,18 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
                     ex = _extract_slits(im, err, aps, log, names[i])
                 else:
                     ex = extract(im, aps, err=err, method='joint')
+                    # second pass with errors from the model: errors from the
+                    # data weight low pixels up and bias faint fluxes low
+                    model = ex.model + np.where(ex.model != 0, 0.0, np.median(im))
+                    ex = extract(im, aps, err=_err(model, rn, gain), method='joint')
                 R.spectra[names[i]] = ex
                 log.add('extract', names[i], ex.method,
                         evidence={'napertures': len(ex), 'rejected_pixels': int(ex.rejected.sum())})
+                if s['kind'] == 'fiber' and types[i] == 'science' and len(aps) >= 3:
+                    from ..calib import flatfield_and_sky
+                    sky_idx = overrides.get('sky_fibers')
+                    R.calibrated[names[i]], used = flatfield_and_sky(
+                        ex.spectra, s['throughput'], sky_idx=sky_idx, log=log, name=names[i])
             except Exception as e:      # keep going: one bad frame must not stop the night
                 log.warn('extract', names[i], 'extraction failed: {}'.format(e))
         R.setups.append(s)
@@ -306,6 +338,23 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
     if verbose:
         print(R.summary())
     return R
+
+
+def _dark_model(rate, rn, exptimes, size=15, nsig=5.0):
+    """Smooth dark current plus significant hot pixels.
+
+    Subtracting the raw dark (scaled to a long exposure) would add the dark
+    frames' noise to every pixel; the smooth part and the hot pixels carry
+    all the signal.
+    """
+    from scipy.ndimage import median_filter
+    smooth = median_filter(rate, size, mode='nearest')
+    # noise of the combined rate in a pixel: read noise of the darks
+    t = np.asarray(exptimes, float)
+    sig = rn/np.mean(t)/np.sqrt(len(t))*1.2533
+    resid = rate - smooth
+    hot = resid > nsig*np.sqrt(sig**2 + np.maximum(resid, 0)/np.mean(t))
+    return np.where(hot, rate, smooth), int(hot.sum())
 
 
 def _measure_tilts(arc, aerr, aps, log, tag):
