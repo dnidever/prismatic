@@ -7,15 +7,24 @@ contain the lamp. The method borrows the idea of `astrometry.net
 <https://astrometry.net>`_: match patterns that do not depend on the unknown
 linear map, then verify the match and judge how likely it is to be chance.
 
+.. figure:: _static/schematics/schem_wavecal.png
+   :width: 100%
+   :alt: Schematic of the blind wavelength solver
+
+   The blind solver on one synthetic arc: (a) four lines give a code that does
+   not depend on the linear dispersion, (b) it is looked up in a k-d tree of the
+   line-list codes, (c) each hypothesis is ranked by its chance probability, and
+   (d) the best are grown, refit and verified.
+
 Line detection
 --------------
 
 :func:`~prismatic.wavecal.find_lines` removes the continuum and estimates the
 noise from first differences of line-free pixels. It fits a pixel-integrated
-Gaussian to every candidate above the threshold, which gives centres with
-covariance errors. These centres define the wavelength scale, and the LSF below
+Gaussian to every candidate above the threshold, which gives centers with
+covariance errors. These centers define the wavelength scale, and the LSF below
 is built to agree with them. (Samples are weighted by their errors, so for an
-asymmetric LSF a faint line's centre differs slightly from a bright one's:
+asymmetric LSF a faint line's center differs slightly from a bright one's:
 about 0.05 px for :math:`h_3 = 0.08`. Equal weights would remove this but gave
 noisier wavelengths in our tests.) Features much narrower or wider than the typical line are dropped, as are
 lines within one FWHM of either end.
@@ -31,7 +40,7 @@ Four lines with positions :math:`x_1 < x_2 < x_3 < x_4` give the code
 
 The code is unchanged by any map :math:`\lambda = a + b x`, so it is the same in
 pixels and in wavelength. A reversed dispersion gives the code
-:math:`(1 - t_3, 1 - t_2)`. The codes of groups of neighbouring reference lines
+:math:`(1 - t_3, 1 - t_2)`. The codes of groups of neighboring reference lines
 are kept in a KD-tree (:class:`~prismatic.wavecal.ReferenceIndex`). Every
 detected group is looked up, and each code that matches gives a local linear
 hypothesis.
@@ -61,7 +70,7 @@ polynomial degree rises as lines are added. Several guards apply:
 * reference lines that are blended at the instrument's resolution are not used
   as anchors.
 
-The final passes shrink the tolerance towards the residual scatter. The degree is
+The final passes shrink the tolerance toward the residual scatter. The degree is
 chosen by a BIC with a capped loss, and a leave-one-out check removes a single
 bad match.
 
@@ -97,29 +106,32 @@ Line spread function
 :func:`~prismatic.wavecal.fit_lsf` measures the LSF from the extracted arc
 spectra (the pipeline does this for every setup and writes
 ``lsf_setup<N>.fits``). The profile, in samples :math:`\Delta x` from the line
-centre, is a Gauss-Hermite series
+center, is a Gauss-Hermite series
 
 .. math::
 
    L(\Delta x) \propto G(y)\,\Big[1 + h_1 H_1(y) + \sum_{n=3}^{N} h_n H_n(y)\Big],
    \qquad y = \Delta x/\sigma,
 
-with :math:`G` the unit Gaussian and :math:`H_n` the Hermite polynomials
-normalized as in van der Marel & Franx (1993). It is integrated over each
-sample and normalized to unit sum.
+with :math:`G` the unit Gaussian and :math:`H_n = \mathrm{He}_n/\sqrt{n!}` the
+normalized probabilists' Hermite polynomials, which are orthonormal under
+:math:`G`: the :math:`h_n` with :math:`n \ge 2` change neither the area nor the
+first moment. (This differs from the normalization of van der Marel & Franx
+1993, so the fitted :math:`h_3` and :math:`h_4` are not on their scale.) The
+profile is integrated over each sample and normalized to unit sum.
 
-**The centre convention.** An asymmetric profile has no unique centre: its
-peak, mean and best-fitting Gaussian all differ. The arc-line centres, from the
+**The center convention.** An asymmetric profile has no unique center: its
+peak, mean and best-fitting Gaussian all differ. The arc-line centers, from the
 Gaussian fits above, set the wavelength scale. So the LSF is built to agree
 with them: :math:`h_1` is not free but is set so that the same Gaussian fit,
 applied to the LSF itself with the weights of a bright (Poisson-limited) arc
-line, gives a centre of exactly zero. :math:`h_2` is fixed
+line, gives a center of exactly zero. :math:`h_2` is fixed
 at zero because it is degenerate with :math:`\sigma`. The wavelengths are
 never changed by the LSF, and a model spectrum convolved with it lands where the
 arc lines say it should.
 
 **Fitting.** The brightest isolated lines are fitted one at a time, with the
-centre fixed at the line's Gaussian centre. Unresolved blends are screened out
+center fixed at the line's Gaussian center. Unresolved blends are screened out
 by their width relative to nearby lines and by the fit's :math:`\chi^2`. Then
 :math:`\sigma` and each :math:`h_n` are fitted as smooth surfaces (Legendre
 polynomials in position along the spectrum and in aperture number) with

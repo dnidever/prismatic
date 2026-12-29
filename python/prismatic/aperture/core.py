@@ -1,16 +1,16 @@
 """Aperture, Trace and Footprint.
 
 An Aperture maps detector pixels to spectral coordinates for one slit,
-slitlet, fibre or order:
+slitlet, fiber or order:
 
     (x, y)  <->  (s, u)  <->  (wavelength, u)
 
-- s is the trace coordinate: the arc length along the centreline of the point
+- s is the trace coordinate: the arc length along the centerline of the point
   whose line of constant wavelength passes through (x, y).
-- u is the offset from the centreline measured along that line.
+- u is the offset from the centerline measured along that line.
 
 With no tilt the lines of constant wavelength are perpendicular to the
-centreline and (s, u) is just the closest point on the centreline and the
+centerline and (s, u) is just the closest point on the centerline and the
 signed distance from it.  With a tilt angle theta(s), the line of constant
 wavelength through C(s) runs along
 
@@ -20,7 +20,7 @@ where t and n are the unit tangent and normal.  So a point is
 
     (x, y) = C(s) + u d(s).
 
-Pixel convention: image[iy, ix] has its centre at (x, y) = (ix, iy).
+Pixel convention: image[iy, ix] has its center at (x, y) = (ix, iy).
 """
 
 import copy as _copy
@@ -36,17 +36,33 @@ __all__ = ['Aperture', 'Trace', 'Footprint']
 class Footprint:
     """Pixels covered by an aperture, with their trace coordinates.
 
+    Parameters
+    ----------
+    iy, ix : array_like of int
+       Pixel indices (row, column).
+    s, u : array_like of float
+       Trace coordinates of the pixel centers.
+    shape : tuple
+       Image shape (ny, nx).
+
     Attributes
     ----------
-    iy, ix : int arrays
+    iy, ix : ndarray of int
        Pixel indices.
-    s, u : float arrays
-       Trace coordinates of the pixel centres.
+    s, u : ndarray of float
+       Trace coordinates of the pixel centers.
     shape : tuple
        Image shape.
     """
 
     def __init__(self, iy, ix, s, u, shape):
+        """Initialize the footprint.
+
+        Parameters
+        ----------
+        iy, ix, s, u, shape
+           See :class:`Footprint`.
+        """
         self.iy = np.asarray(iy, int)
         self.ix = np.asarray(ix, int)
         self.s = np.asarray(s, float)
@@ -54,23 +70,68 @@ class Footprint:
         self.shape = tuple(shape)
 
     def __len__(self):
+        """Number of pixels.
+
+        Returns
+        -------
+        int
+           The number of pixels in the footprint.
+        """
         return self.iy.size
 
     @property
     def index(self):
-        """Flat indices into the image."""
+        """Flat indices into the image.
+
+        Returns
+        -------
+        ndarray of int
+           ``iy*nx + ix`` for each pixel.
+        """
         return np.ravel_multi_index((self.iy, self.ix), self.shape)
 
     def mask(self):
+        """Boolean image of the footprint.
+
+        Returns
+        -------
+        ndarray of bool, shape `shape`
+           True for the pixels in the footprint.
+        """
         m = np.zeros(self.shape, bool)
         m[self.iy, self.ix] = True
         return m
 
     def __repr__(self):
+        """Short description of the footprint.
+
+        Returns
+        -------
+        str
+           The number of pixels.
+        """
         return 'Footprint({:d} pixels)'.format(len(self))
 
 
 def _flux_function(flux):
+    """Turn a number or a function of s into a function of s.
+
+    Parameters
+    ----------
+    flux : float or callable
+       A constant flux, or a function of s.
+
+    Returns
+    -------
+    callable
+       `flux` itself if callable, otherwise a function returning the
+       constant with the shape of s.
+
+    Raises
+    ------
+    TypeError
+       If `flux` is neither a scalar nor callable.
+    """
     if callable(flux):
         return flux
     if np.ndim(flux) == 0:
@@ -85,31 +146,63 @@ class Aperture:
     Parameters
     ----------
     centerline : Centerline
-       The centre of the aperture, parameterized by arc length s.
+       The center of the aperture, parameterized by arc length s.
     profile : Profile, optional
        Profile across the aperture P(u; s).  Default: a boxcar between the
        edges if edges are given, otherwise a Gaussian with sigma 1 pixel.
     lower, upper : float or SmoothFunction, optional
        Edges of the aperture in u (slits).  Lower is normally negative.
-       If not given, the profile's extent sets the size of the aperture.
+       Give both or neither.  If not given, the profile's extent sets the
+       size of the aperture.
     tilt : float or SmoothFunction, optional
        Angle theta(s) in radians of the lines of constant wavelength, measured
-       from the normal towards the tangent.  Default 0 (perpendicular).
+       from the normal toward the tangent.  Default 0 (perpendicular).  A
+       tilt that is the constant 0 is stored as None.
     wavelength : SmoothFunction, optional
        Wavelength solution lambda(s).
     illumination : float or SmoothFunction, optional
        Relative throughput as a function of u (slit illumination).
-    kind : str
-       Free label: 'fiber', 'slit', 'order', 'trace', ...
+    kind : str, optional
+       Free label: 'fiber', 'slit', 'order', 'trace', ...  Default is
+       'aperture'.
     id : int or str, optional
        Identifier.
     meta : dict, optional
        Anything else to carry along (written out if JSON-serializable).
+
+    Attributes
+    ----------
+    centerline : Centerline
+       The center of the aperture.
+    profile : Profile
+       Profile across the aperture.
+    lower, upper, tilt, wavelength, illumination : SmoothFunction or None
+       The functions given above (None if not set).
+    kind : str
+       Label.
+    id : int, str or None
+       Identifier.
+    meta : dict
+       Extra information.
+
+    Raises
+    ------
+    TypeError
+       If `centerline` is not a :class:`~prismatic.aperture.Centerline`.
+    ValueError
+       If only one of `lower` and `upper` is given.
     """
 
     def __init__(self, centerline, profile=None, lower=None, upper=None,
                  tilt=None, wavelength=None, illumination=None, kind='aperture',
                  id=None, meta=None):
+        """Initialize the aperture.
+
+        Parameters
+        ----------
+        centerline, profile, lower, upper, tilt, wavelength, illumination, kind, id, meta
+           See :class:`Aperture`.
+        """
         if not isinstance(centerline, Centerline):
             raise TypeError('centerline must be a Centerline')
         self.centerline = centerline
@@ -135,16 +228,43 @@ class Aperture:
     # --- basic properties -------------------------------------------------
     @property
     def length(self):
+        """Arc length of the centerline.
+
+        Returns
+        -------
+        float
+           Length in pixels.
+        """
         return self.centerline.length
 
     def extent(self, s):
-        """(umin, umax) of the aperture at trace position s."""
+        """(umin, umax) of the aperture at trace position s.
+
+        The edges if they are set, otherwise the profile's extent.
+
+        Parameters
+        ----------
+        s : float or array_like
+           Trace position.
+
+        Returns
+        -------
+        umin, umax : float or ndarray
+           Lower and upper limits in u.
+        """
         if self.lower is not None:
             return self.lower(s), self.upper(s)
         return self.profile.extent(s)
 
     def bounds(self):
-        """(xmin, xmax, ymin, ymax) of the aperture including its width."""
+        """(xmin, xmax, ymin, ymax) of the aperture including its width.
+
+        Returns
+        -------
+        xmin, xmax, ymin, ymax : float
+           Extremes of the aperture edges (its extent in u), sampled every
+           pixel along the trace.
+        """
         s, _, _ = self.centerline.sample(1.0)
         lo, hi = self.extent(s)
         x1, y1 = self.to_pixel(s, lo)
@@ -155,7 +275,18 @@ class Aperture:
 
     # --- coordinate map ---------------------------------------------------
     def direction(self, s):
-        """Unit vector (dx, dy) along the line of constant wavelength at s."""
+        """Unit vector (dx, dy) along the line of constant wavelength at s.
+
+        Parameters
+        ----------
+        s : float or array_like
+           Trace position.
+
+        Returns
+        -------
+        dx, dy : ndarray
+           ``cos(theta) n + sin(theta) t``; the normal if there is no tilt.
+        """
         nx, ny = self.centerline.normal(s)
         if self.tilt is None:
             return nx, ny
@@ -165,7 +296,18 @@ class Aperture:
         return c*nx + sn*tx, c*ny + sn*ty
 
     def to_pixel(self, s, u):
-        """Trace coordinates (s, u) -> pixel coordinates (x, y)."""
+        """Trace coordinates (s, u) -> pixel coordinates (x, y).
+
+        Parameters
+        ----------
+        s, u : float or array_like
+           Trace coordinates.
+
+        Returns
+        -------
+        x, y : ndarray
+           ``C(s) + u d(s)``.
+        """
         s = np.asarray(s, float)
         u = np.asarray(u, float)
         cx, cy = self.centerline(s)
@@ -173,7 +315,35 @@ class Aperture:
         return cx + u*dx, cy + u*dy
 
     def to_trace(self, x, y, maxiter=30, tol=1e-8):
-        """Pixel coordinates (x, y) -> trace coordinates (s, u)."""
+        """Pixel coordinates (x, y) -> trace coordinates (s, u).
+
+        Without a tilt this is :meth:`Centerline.project
+        <prismatic.aperture.Centerline.project>`.  With a tilt, s is found by
+        Newton iteration, starting from the perpendicular projection, so that
+        the point lies on the line of constant wavelength through C(s).
+
+        Parameters
+        ----------
+        x, y : float or array_like
+           Pixel coordinates.
+        maxiter : int, optional
+           Maximum number of Newton iterations (tilted case).  Default is 30.
+        tol : float, optional
+           Convergence tolerance on the largest step in s (tilted case).
+           Default is 1e-8.
+
+        Returns
+        -------
+        s, u : ndarray
+           Trace coordinates.  s is < 0 or > length for points beyond the
+           ends.
+
+        Notes
+        -----
+        In the tilted case the derivative is taken by central differences
+        with step 1e-3, steps are limited to 2 pixels, and s is kept within
+        [-10, length+10].
+        """
         s, u = self.centerline.project(x, y)
         if self.tilt is None or s.size == 0:
             return s, u
@@ -184,6 +354,19 @@ class Aperture:
         L = self.length
 
         def g(sv):
+            """Cross product of d(s) with the vector from C(s) to the point.
+
+            Parameters
+            ----------
+            sv : ndarray
+               Trial trace positions, one per point.
+
+            Returns
+            -------
+            ndarray
+               Zero where the point lies on the line through C(sv) along
+               d(sv).
+            """
             cx, cy = self.centerline(sv)
             dx, dy = self.direction(sv)
             return dx*(py-cy) - dy*(px-cx)
@@ -203,14 +386,51 @@ class Aperture:
         return s.reshape(shape), u.reshape(shape)
 
     def to_spectral(self, x, y):
-        """Pixel coordinates -> (wavelength, u).  Needs a wavelength solution."""
+        """Pixel coordinates -> (wavelength, u).  Needs a wavelength solution.
+
+        Parameters
+        ----------
+        x, y : float or array_like
+           Pixel coordinates.
+
+        Returns
+        -------
+        wavelength, u : ndarray
+           Wavelength lambda(s) and offset u.
+
+        Raises
+        ------
+        ValueError
+           If the aperture has no wavelength solution.
+        """
         if self.wavelength is None:
             raise ValueError('this aperture has no wavelength solution; use to_trace()')
         s, u = self.to_trace(x, y)
         return self.wavelength(s), u
 
     def wave_to_s(self, wave):
-        """Invert the wavelength solution: wavelength -> s."""
+        """Invert the wavelength solution: wavelength -> s.
+
+        The solution is tabulated on a grid in s over [0, length] (four
+        points per pixel, at least 100) and inverted by linear interpolation.
+
+        Parameters
+        ----------
+        wave : float or array_like
+           Wavelengths.
+
+        Returns
+        -------
+        float or ndarray
+           Trace positions s; NaN for wavelengths outside the range covered
+           by the aperture.
+
+        Raises
+        ------
+        ValueError
+           If there is no wavelength solution, or it is not monotonic along
+           the trace.
+        """
         if self.wavelength is None:
             raise ValueError('this aperture has no wavelength solution')
         sg = np.linspace(0, self.length, max(int(self.length*4), 100))
@@ -223,11 +443,38 @@ class Aperture:
         return np.interp(wave, wg, sg, left=np.nan, right=np.nan)
 
     def from_spectral(self, wave, u):
-        """(wavelength, u) -> pixel coordinates (x, y)."""
+        """(wavelength, u) -> pixel coordinates (x, y).
+
+        Parameters
+        ----------
+        wave : float or array_like
+           Wavelengths.
+        u : float or array_like
+           Offsets across the aperture.
+
+        Returns
+        -------
+        x, y : ndarray
+           Pixel coordinates (NaN where the wavelength is out of range).
+        """
         return self.to_pixel(self.wave_to_s(wave), u)
 
     def jacobian(self, s, u, h=1e-3):
-        """``|d(x,y)/d(s,u)|``: pixel area per unit s per unit u."""
+        """``|d(x,y)/d(s,u)|``: pixel area per unit s per unit u.
+
+        Parameters
+        ----------
+        s, u : float or array_like
+           Trace coordinates.
+        h : float, optional
+           Step in s for the central difference.  Default is 1e-3.
+
+        Returns
+        -------
+        ndarray
+           Absolute value of the Jacobian determinant.  d(x,y)/du is the
+           unit vector d(s).
+        """
         s = np.asarray(s, float)
         u = np.asarray(u, float)
         x1, y1 = self.to_pixel(s+h, u)
@@ -238,16 +485,27 @@ class Aperture:
 
     # --- footprints -------------------------------------------------------
     def footprint(self, shape, pad=0.0, endpad=0.0):
-        """Pixels whose centres lie inside the aperture.
+        """Pixels whose centers lie inside the aperture.
+
+        Candidate pixels are found by sampling (s, u) every half pixel over
+        a region one pixel larger than the aperture; each candidate's center
+        is then mapped back to (s, u) and kept if it is within the extent
+        (plus `pad`) and within [-endpad, length+endpad].
 
         Parameters
         ----------
         shape : tuple
            Image shape (ny, nx).
-        pad : float
-           Extra margin in u, in pixels, on both sides.
-        endpad : float
-           Extra margin in s, in pixels, beyond both ends.
+        pad : float, optional
+           Extra margin in u, in pixels, on both sides.  Default is 0.
+        endpad : float, optional
+           Extra margin in s, in pixels, beyond both ends.  Default is 0.
+
+        Returns
+        -------
+        Footprint
+           The pixels and their trace coordinates (empty if the aperture
+           misses the image).
         """
         ny, nx = shape[0], shape[1]
         L = self.length + 2*endpad + 2.0
@@ -273,10 +531,39 @@ class Aperture:
         return Footprint(iy[keep], ix[keep], sp[keep], up[keep], shape)
 
     def mask(self, shape, pad=0.0):
+        """Boolean image of the footprint.
+
+        Parameters
+        ----------
+        shape : tuple
+           Image shape (ny, nx).
+        pad : float, optional
+           Extra margin in u, in pixels.  Default is 0.
+
+        Returns
+        -------
+        ndarray of bool, shape `shape`
+           True for pixels in the footprint.
+        """
         return self.footprint(shape, pad=pad).mask()
 
     def overlap(self, other, shape, pad=0.0):
-        """Number of pixels shared with another aperture."""
+        """Number of pixels shared with another aperture.
+
+        Parameters
+        ----------
+        other : Aperture
+           The other aperture.
+        shape : tuple
+           Image shape (ny, nx).
+        pad : float, optional
+           Extra margin in u, in pixels, for both footprints.  Default is 0.
+
+        Returns
+        -------
+        int
+           Number of pixels in both footprints.
+        """
         a = self.footprint(shape, pad=pad).index
         b = other.footprint(shape, pad=pad).index
         return np.intersect1d(a, b, assume_unique=True).size
@@ -292,6 +579,27 @@ class Aperture:
         Each pixel is averaged over oversample x oversample sub-pixels.
         `pad` (pixels) widens the footprint, in u and beyond the ends, so
         pixels only partly inside the aperture are included.
+
+        Parameters
+        ----------
+        shape : tuple
+           Image shape (ny, nx).
+        flux : float or callable, optional
+           Flux per unit s: a constant or a function of s.  Default is 1.0.
+        oversample : int, optional
+           Sub-pixels per pixel side.  Default is 5.
+        pad : float, optional
+           Margin, in pixels, added to the footprint in u and s.  Default is
+           1.0.  Not used if `footprint` is given.
+        footprint : Footprint, optional
+           Pixels to render.  Default is ``self.footprint(shape, pad=pad,
+           endpad=pad)``.
+
+        Returns
+        -------
+        ndarray, shape `shape`
+           The model image; zero outside the footprint and for sub-pixels
+           beyond the ends of the trace.
         """
         f = _flux_function(flux)
         fp = self.footprint(shape, pad=pad, endpad=pad) if footprint is None else footprint
@@ -314,10 +622,38 @@ class Aperture:
 
     # --- copying and serialization ----------------------------------------
     def copy(self):
+        """Deep copy of the aperture.
+
+        Returns
+        -------
+        Aperture
+           An independent copy (same class).
+        """
         return _copy.deepcopy(self)
 
     def to_dict(self):
+        """Plain dictionary describing the aperture.
+
+        Returns
+        -------
+        dict
+           Keys 'class', 'kind', 'id', 'centerline', 'profile', 'lower',
+           'upper', 'tilt', 'wavelength', 'illumination' and 'meta'.
+           Functions that are not set are None.
+        """
         def fd(f):
+            """Dictionary of a SmoothFunction, or None.
+
+            Parameters
+            ----------
+            f : SmoothFunction or None
+               The function.
+
+            Returns
+            -------
+            dict or None
+               ``f.to_dict()``, or None if `f` is None.
+            """
             return None if f is None else f.to_dict()
         return {'class': self.__class__.__name__, 'kind': self.kind, 'id': self.id,
                 'centerline': self.centerline.to_dict(),
@@ -328,7 +664,34 @@ class Aperture:
 
     @classmethod
     def from_dict(cls, d):
+        """Rebuild an aperture written by `to_dict`.
+
+        The 'class' entry picks Aperture or Trace (otherwise `cls`); the
+        object is built with ``Aperture.__init__`` in all cases.
+
+        Parameters
+        ----------
+        d : dict
+           Dictionary from `to_dict`.
+
+        Returns
+        -------
+        Aperture
+           The rebuilt aperture (a Trace if 'class' is 'Trace').
+        """
         def ff(v):
+            """SmoothFunction from a dictionary, or None.
+
+            Parameters
+            ----------
+            v : dict or None
+               The function dictionary.
+
+            Returns
+            -------
+            SmoothFunction or None
+               The function, or None if `v` is None.
+            """
             return None if v is None else SmoothFunction.from_dict(v)
         klass = {'Aperture': Aperture, 'Trace': Trace}.get(d.get('class'), cls)
         ap = Aperture.__new__(klass)
@@ -342,6 +705,13 @@ class Aperture:
         return ap
 
     def __repr__(self):
+        """Short description of the aperture.
+
+        Returns
+        -------
+        str
+           Class, id, kind, length, centerline bounds and profile.
+        """
         xmin, xmax, ymin, ymax = self.centerline.bounds()
         return '{}(id={!r}, kind={!r}, length={:.1f}, x=[{:.1f},{:.1f}], y=[{:.1f},{:.1f}], {!r})'.format(
             self.__class__.__name__, self.id, self.kind, self.length,
@@ -349,14 +719,44 @@ class Aperture:
 
 
 class Trace(Aperture):
-    """The narrow case of an Aperture: a fibre or point-source trace.
+    """The narrow case of an Aperture: a fiber or point-source trace.
 
     Same as Aperture but with a Gaussian profile of width `sigma` by default
-    and no hard edges.
+    and no hard edges (and no illumination function).
+
+    Parameters
+    ----------
+    centerline : Centerline
+       The center of the trace, parameterized by arc length s.
+    sigma : float or SmoothFunction, optional
+       Gaussian sigma in pixels.  Default is 1.0.  Not used if `profile` is
+       given.
+    profile : Profile, optional
+       Profile across the trace.  Default is
+       ``GaussianProfile(sigma, nsigma=nsigma)``.
+    tilt : float or SmoothFunction, optional
+       Tilt of the lines of constant wavelength, in radians.
+    wavelength : SmoothFunction, optional
+       Wavelength solution lambda(s).
+    kind : str, optional
+       Label.  Default is 'trace'.
+    id : int or str, optional
+       Identifier.
+    meta : dict, optional
+       Anything else to carry along.
+    nsigma : float, optional
+       Half-width of the Gaussian extent, in sigmas.  Default is 4.0.
     """
 
     def __init__(self, centerline, sigma=1.0, profile=None, tilt=None,
                  wavelength=None, kind='trace', id=None, meta=None, nsigma=4.0):
+        """Initialize the trace.
+
+        Parameters
+        ----------
+        centerline, sigma, profile, tilt, wavelength, kind, id, meta, nsigma
+           See :class:`Trace`.
+        """
         if profile is None:
             profile = GaussianProfile(sigma, nsigma=nsigma)
         super().__init__(centerline, profile=profile, tilt=tilt,
@@ -364,20 +764,62 @@ class Trace(Aperture):
 
     @property
     def sigma(self):
-        """The Gaussian sigma as a SmoothFunction of s (Gaussian profiles only)."""
+        """The Gaussian sigma as a SmoothFunction of s (Gaussian profiles only).
+
+        Returns
+        -------
+        SmoothFunction or None
+           The profile's sigma, or None if the profile has no `sigma`.
+        """
         return getattr(self.profile, 'sigma', None)
 
     @classmethod
     def from_poly(cls, coef, xmin, xmax, sigma=1.0, axis='x', **kwargs):
-        """Trace y = polyval(coef, x) (or x = polyval(coef, y) with axis='y')."""
+        """Trace y = polyval(coef, x) (or x = polyval(coef, y) with axis='y').
+
+        Parameters
+        ----------
+        coef : array_like
+           Polynomial coefficients in numpy.polyval order.
+        xmin, xmax : float
+           Range of the independent coordinate.
+        sigma : float or SmoothFunction, optional
+           Gaussian sigma in pixels.  Default is 1.0.
+        axis : {'x', 'y'}, optional
+           The independent coordinate.  Default is 'x'.
+        **kwargs
+           Other arguments for :class:`Trace`.
+
+        Returns
+        -------
+        Trace
+           The trace.
+        """
         return cls(Centerline.from_poly(coef, xmin, xmax, axis=axis), sigma=sigma, **kwargs)
 
     @classmethod
     def from_tracefinder(cls, tr, id=None):
         """Convert one entry of the list returned by prismatic.trace.trace().
 
-        Uses the polynomial centre (tcoef) and Gaussian width (sigcoef) fits,
-        both functions of x, over xmin..xmax.
+        Uses the polynomial center (tcoef) and Gaussian width (sigcoef) fits,
+        both functions of x, over xmin..xmax.  The width is resampled as a
+        function of s and fitted with a Chebyshev series of degree
+        ``min(len(sigcoef)+1, 8)``.  The values 'tstd', 'sigstd' and 'ymed',
+        when present, are copied into `meta`.
+
+        Parameters
+        ----------
+        tr : dict
+           Trace entry with keys 'xmin', 'xmax', 'tcoef' and optionally
+           'sigcoef', 'tstd', 'sigstd', 'ymed'.
+        id : int or str, optional
+           Identifier.
+
+        Returns
+        -------
+        Trace
+           The trace, with kind 'fiber'.  sigma is 1.0 if there is no
+           'sigcoef'.
         """
         xmin, xmax = float(tr['xmin']), float(tr['xmax'])
         cl = Centerline.from_poly(tr['tcoef'], xmin, xmax, axis='x')

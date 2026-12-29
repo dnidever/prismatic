@@ -1,4 +1,11 @@
 # Packages that allow us to get information about objects:
+"""Legacy (2024) extraction routines: tracing, Horne optimal and PSF extraction.
+
+These column-by-column functions predate the linear-model extraction in
+:mod:`prismatic.extract.linear` and are kept, and re-exported from
+:mod:`prismatic.extract`, so older code keeps working.  Spectra are assumed
+to run along the x (column) axis.
+"""
 import os
 import numpy as np
 from astropy.table import Table
@@ -26,6 +33,10 @@ import inspect
 import sys
 
 def recompile_nb_code():
+    """Recompile every numba-compiled function in this module.
+
+    Useful after numba's caches or settings change.
+    """
     this_module = sys.modules[__name__]
     module_members = inspect.getmembers(this_module)
 
@@ -34,15 +45,70 @@ def recompile_nb_code():
             member.recompile()
 
 def nanmedfilt(x,size,mode='reflect'):
+    """Running median filter that ignores NaNs.
+
+    Parameters
+    ----------
+    x : array_like
+        Input array.
+    size : int
+        Filter width.
+    mode : str, optional
+        Accepted for compatibility but not used (the filter always uses
+        'reflect').  Default is 'reflect'.
+
+    Returns
+    -------
+    filtered : ndarray
+        The filtered array.
+    """
     return generic_filter(x, np.nanmedian, size=size)
 
 def findpeaks(flux):
-    """ Find the peaks."""
+    """Find the peaks (strict local maxima) of a 1D array.
+
+    Parameters
+    ----------
+    flux : ndarray
+        1D array.
+
+    Returns
+    -------
+    maxind : ndarray of int
+        Indices of the local maxima.
+    """
     maxind, = argrelextrema(flux, np.greater)  # maxima
     return maxind
     
 def profilefit(x,y,cenlimits=None,siglimits=None):
-    """ Fit a spectral profile."""
+    """Fit a binned Gaussian plus constant to a spectral profile.
+
+    Starting values come from the moments of the positive part of `y`.
+
+    Parameters
+    ----------
+    x : ndarray
+        Positions.
+    y : ndarray
+        Profile values.
+    cenlimits : sequence of float, optional
+        (low, high) bounds on the center; the start is their mean.
+    siglimits : sequence of float, optional
+        (low, high) bounds on sigma; the start is their mean.
+
+    Returns
+    -------
+    pars : ndarray or None
+        Best-fit (amplitude, center, sigma, constant), or None if the fit
+        fails.
+    perror : ndarray or None
+        Their uncertainties, or None if the fit fails.
+
+    Raises
+    ------
+    ValueError
+        If any lower bound is not below its upper bound.
+    """
     flux = np.sum(np.maximum(y,0))
     xmean = np.sum(x*np.maximum(y,0))/flux
     xsig = np.sqrt(np.sum((x-xmean)**2 * np.maximum(y,0)/flux))
@@ -72,7 +138,38 @@ def profilefit(x,y,cenlimits=None,siglimits=None):
     
 
 def tracing(im,err,ytrace=None,step=15,nbin=25):
-    """ Trace a spectrum. Assumed to be in the horizontal direction."""
+    """Trace a spectrum, assumed to run in the horizontal direction.
+
+    Median profiles of `nbin` columns are taken every `step` columns,
+    starting at the middle of the image and moving outward in both
+    directions.  Each profile with S/N >= 5 is fitted with
+    :func:`profilefit` within +-3 sigma of the previous position.
+
+    Parameters
+    ----------
+    im : ndarray
+        2D image.
+    err : ndarray
+        2D uncertainty image.
+    ytrace : float or array_like, optional
+        Starting y position, or a y position per column (which also bounds
+        the fitted center to +-0.25 pixel).  Default is the row of the
+        largest median flux.
+    step : int, optional
+        Column step between profiles.  Default is 15.
+    nbin : int, optional
+        Number of columns in each median profile.  Default is 25.
+
+    Returns
+    -------
+    ttab : astropy.table.Table
+        Columns x, y, ysig and amp of each fitted profile, sorted by x.
+
+    Raises
+    ------
+    RuntimeError
+        If a profile window contains no pixels.
+    """
     ny,nx = im.shape
     y,x = np.arange(ny),np.arange(nx)
 
@@ -190,7 +287,33 @@ def tracing(im,err,ytrace=None,step=15,nbin=25):
     return ttab
 
 def optimalpsf(im,ytrace,err=None,off=10,backoff=50,smlen=31):
-    """ Compute the PSF from the image using "optimal extraction" techniques."""
+    """Compute the PSF from the image using "optimal extraction" techniques.
+
+    The image is background subtracted (median of each column within
+    `backoff` of the trace), restricted to +-`off` rows of the trace, and the
+    normalized positive profile is median smoothed along x.
+
+    Parameters
+    ----------
+    im : ndarray
+        2D image.
+    ytrace : ndarray
+        Trace y position for each column.
+    err : ndarray, optional
+        2D uncertainty image.  Default is a rough Poisson-like error.
+    off : int, optional
+        Half-width of the trace region in rows.  Default is 10.
+    backoff : int, optional
+        Half-width of the subimage used for the background.  Default is 50.
+    smlen : int, optional
+        Length of the median smoothing along x.  Default is 31.
+
+    Returns
+    -------
+    psf : ndarray
+        PSF of the subimage (rows yest-backoff..yest+backoff), each column
+        normalized to unit sum.
+    """
     ny,nx = im.shape
     yest = np.nanmedian(ytrace)
     # Get the subimage
@@ -233,7 +356,39 @@ def optimalpsf(im,ytrace,err=None,off=10,backoff=50,smlen=31):
     return psf
 
 def extract_optimal(im,ytrace,imerr=None,verbose=False,off=10,backoff=50,smlen=31):
-    """ Extract a spectrum using optimal extraction (Horne 1986)"""
+    """Extract a spectrum using optimal extraction (Horne 1986).
+
+    The profile is built as in :func:`optimalpsf`.  Pixels more than 25 sigma
+    above the model are masked once and the flux is recomputed.
+
+    Parameters
+    ----------
+    im : ndarray
+        2D image.
+    ytrace : ndarray
+        Trace y position for each column.
+    imerr : ndarray, optional
+        2D uncertainty image.  Default is a rough Poisson-like error.
+    verbose : bool, optional
+        Not used.  Default is False.
+    off : int, optional
+        Half-width of the trace region in rows.  Default is 10.
+    backoff : int, optional
+        Half-width of the subimage used for the background.  Default is 50.
+    smlen : int, optional
+        Length of the median smoothing of the profile along x.  Default is 31.
+
+    Returns
+    -------
+    flux : ndarray
+        Extracted flux per column (0 for bad columns).
+    fluxerr : ndarray
+        Its uncertainty (1e30 for bad columns).
+    trace : ndarray
+        Profile-weighted mean y per column.
+    psf : ndarray
+        The profile used.
+    """
     # Make fake error image
     if imerr is None:
         imerr = np.sqrt(np.maximum(im*10000/np.max(im),1))
@@ -316,7 +471,30 @@ def extract_optimal(im,ytrace,imerr=None,verbose=False,off=10,backoff=50,smlen=3
 
 
 def extract_psf(im,psf,err=None,skyfit=True):
-    """ Extract spectrum with a PSF."""
+    """Extract a spectrum column by column with a given PSF.
+
+    Parameters
+    ----------
+    im : ndarray
+        2D image.
+    psf : ndarray
+        PSF, same shape as `im`.
+    err : ndarray, optional
+        2D uncertainty image.  Default is 1 everywhere.
+    skyfit : bool, optional
+        Fit a constant sky in each column along with the flux (weights
+        1/err**2).  Otherwise the sky is assumed already subtracted.
+        Default is True.
+
+    Returns
+    -------
+    flux : ndarray
+        Extracted flux per column (0 for bad columns).
+    fluxerr : ndarray
+        Its uncertainty (1e30 for bad columns).
+    sky, skyerr : ndarray
+        Sky and its uncertainty per column; returned only if `skyfit`.
+    """
 
     if err is None:
         err = np.ones(im.shape,float)
@@ -363,6 +541,30 @@ def extract_psf(im,psf,err=None,skyfit=True):
 
 def extractcol(im,err,psf):
     # Optimal extraction of a single column
+    """Optimal extraction of a single column.
+
+    Parameters
+    ----------
+    im : ndarray
+        Pixel values of the column.
+    err : ndarray
+        Their uncertainties.
+    psf : ndarray
+        Profile values.
+
+    Returns
+    -------
+    flux : float
+        Extracted flux.
+    fluxerr : float
+        Its uncertainty (1e30 if the flux is not finite).
+
+    Notes
+    -----
+    This function is shadowed by the later :func:`extractcol` of the same name
+    in this module, so the module attribute ``extractcol`` is the multi-trace
+    version.
+    """
     wt = psf**2/err**2
     wt[(wt<0) | ~np.isfinite(wt)] = 0
     totwt = np.nansum(wt,axis=0)
@@ -375,7 +577,31 @@ def extractcol(im,err,psf):
     return flux,fluxerr
 
 def findworstcolpix(im,err,psf):
-    """ Find worst outlier pixel in a column"""
+    """Find the worst outlier pixel in a column.
+
+    Each pixel is left out in turn, the flux is recomputed, and the pixel
+    whose removal gives the lowest reduced chi-square is returned.
+
+    Parameters
+    ----------
+    im : ndarray
+        Pixel values of the column.
+    err : ndarray
+        Their uncertainties.
+    psf : ndarray
+        Profile values.
+
+    Returns
+    -------
+    bestind : int
+        Index of the worst pixel.
+    bestrchi : float
+        Reduced chi-square without it.
+    bestflux : float
+        Flux without it.
+    bestfluxerr : float
+        Its uncertainty.
+    """
     n = len(im)
     gd = np.arange(n)    
     # Loop over the good pixels and take on away each time
@@ -398,7 +624,33 @@ def findworstcolpix(im,err,psf):
     return bestind,bestrchi,bestflux,bestfluxerr
 
 def fixbadpixels(im,err,psf):
-    """ Fix outlier pixels using the PSF."""
+    """Fix outlier pixels using the PSF.
+
+    Columns whose reduced chi-square is high are searched for outlier pixels
+    one at a time (:func:`findworstcolpix`); a pixel is replaced by the PSF
+    model when removing it lowers the reduced chi-square by more than 20%.
+
+    Parameters
+    ----------
+    im : ndarray
+        2D image.
+    err : ndarray
+        2D uncertainty image.
+    psf : ndarray
+        PSF, same shape as `im`.
+
+    Returns
+    -------
+    fixim : ndarray
+        Image with fixed pixels replaced by the model.
+    fixmask : ndarray of bool
+        True for fixed pixels.
+    fixflux : ndarray
+        Flux per column, updated for fixed columns.
+    fixfluxerr : ndarray
+        Flux uncertainty, updated for fixed columns (other columns hold the
+        flux values they were initialized with).
+    """
 
     ny,nx = im.shape
     # Compute chi-squared for each column and check outliers for bad pixels
@@ -469,7 +721,32 @@ def fixbadpixels(im,err,psf):
 
 
 def fix_outliers(im,err=None,nsigma=5,nfilter=11,niter=3):
-    """ Fix large outlier pixels in an image."""
+    """Fix large outlier pixels in an image.
+
+    Each row is compared with its running median; pixels deviating by more
+    than `nsigma` robust sigma are replaced by the median (and their errors
+    multiplied by 10).  Non-finite pixels are first set to the image median.
+
+    Parameters
+    ----------
+    im : ndarray
+        2D image.
+    err : ndarray, optional
+        2D uncertainty image.
+    nsigma : float, optional
+        Outlier threshold.  Default is 5.
+    nfilter : int, optional
+        Width of the running median.  Default is 11.
+    niter : int, optional
+        Number of passes.  Default is 3.
+
+    Returns
+    -------
+    outim : ndarray
+        The fixed image.
+    outerr : ndarray
+        The adjusted uncertainties; returned only if `err` is given.
+    """
     ny,nx = im.shape
     outim = im.copy()
     if err is not None:
@@ -502,7 +779,28 @@ def fix_outliers(im,err=None,nsigma=5,nfilter=11,niter=3):
         
 
 def epsfmodel(epsf,spec,xcol,yrange=[0,2048],fibers=None):
-    """ Create model image using EPSF and best-fit values."""
+    """Create a model column using EPSFs and best-fit fluxes.
+
+    Parameters
+    ----------
+    epsf : list of dict
+        Empirical PSF of each trace, with ``'ylo'``, ``'yhi'``, ``'xlo'`` and
+        a 2D ``'psf'`` array.
+    spec : ndarray
+        Best-fit flux of each trace (negative values are set to 0).
+    xcol : int
+        Column.
+    yrange : sequence of int, optional
+        (ylo, yhi) range of the model.  Default is [0, 2048]; None also gives
+        2048 rows from 0.
+    fibers : array_like, optional
+        Not used; all traces are included.
+
+    Returns
+    -------
+    model : ndarray
+        1D model of the column.
+    """
     # spec [Ntrace], best-fit flux values
     ntrace = len(epsf)
     if fibers is None:
@@ -531,39 +829,40 @@ def epsfmodel(epsf,spec,xcol,yrange=[0,2048],fibers=None):
 
 
 def extract(im,err,tr,doback=False):
-    """
-    This extracts flux of multiple spectra using empirical PSFs.
+    """Extract the flux of multiple spectra using empirical PSFs.
 
     Extract spectrum under the assumption that a given pixel only contributes
-    to two neighboring traces, leading to a tridiagonal matrix inversion.
+    to two neighboring traces, leading to a tridiagonal matrix inversion
+    (:func:`_extractcol`), column by column.
 
     Parameters
     ----------
-    im : numpy array
-       The 2D flux column.
-    err : numpy array
-       The 2D uncertainty column.
+    im : ndarray
+        The 2D image.
+    err : ndarray
+        The 2D uncertainty image.
     tr : Traces object
-       Traces object.
-    doback : boolean, optional
-       Subtract the background.  False by default.
+        Traces object.
+    doback : bool, optional
+        Subtract the background.  Default is False.
 
     Returns
     -------
-    outstr : dict
-        The 1D output structure with FLUX, VAR and MASK.
-    back : numpy array
-        The background
-    model : numpy array
-        The model 2D image
+    out : numpy structured array
+        Fields flux, err, mask, back and trace (1-based) of each trace.
+    model : ndarray
+        The model column.
 
-    Example
-    -------
+    Notes
+    -----
+    The outputs are overwritten in each column, so only those of the last
+    column are returned.  To be replaced by the linear-model extraction.
 
-    outstr,back,model = extractcol(flux,fluxerr,xcol,tr)
+    By J. Holtzman 2011.  Translated to Python by D. Nidever, May 2011.
 
-    By J. Holtzman  2011
-    Translated to Python  D.Nidever May 2011
+    Examples
+    --------
+    >>> out, model = extract(im, err, tr)    # doctest: +SKIP
     """
     
     var = np.copy(err**2)
@@ -632,7 +931,26 @@ def extract(im,err,tr,doback=False):
 
 
 def psfmodelcol(ylo,yhi,psf,spec,back,yrange=None):
-    """ Create model image using EPSF and best-fit values."""
+    """Create a model column from PSFs and best-fit fluxes.
+
+    Parameters
+    ----------
+    ylo, yhi : ndarray of int
+        Start and stop rows of each trace's PSF.
+    psf : ndarray
+        2D array with the PSF of each trace, starting at its `ylo`.
+    spec : ndarray
+        Best-fit flux of each trace.
+    back : float
+        Background added to the whole column.
+    yrange : sequence of int, optional
+        (ylo, yhi) range of the model.  Default is 0 to ``max(yhi) + 5``.
+
+    Returns
+    -------
+    model : ndarray
+        1D model of the column.
+    """
     # spec [Ntrace], best-fit flux values
     ntrace = len(ylo)
     # Create the Model 2D image
@@ -655,36 +973,37 @@ def psfmodelcol(ylo,yhi,psf,spec,back,yrange=None):
     return model
 
 def _solvecol(flux,fluxerr,psf,doback=True):
-    """
-    Solve single column with full lineast least squares.
+    """Solve a single column with full linear least squares.
+
+    Pixels with non-finite or negative flux, or non-finite errors, get zero
+    weight.  The chi-square is printed.
 
     Parameters
     ----------
-    flux : numpy array
-       The 1D flux column.
-    fluxerr : numpy array
-       The 1D uncertainty column.
-    psf : numpy array
-       PSF model for each trace for the full data length.
-    doback : boolean, optional
-       Subtract the background.  True by default.
+    flux : ndarray
+        The 1D flux column.
+    fluxerr : ndarray
+        The 1D uncertainty column.
+    psf : ndarray
+        PSF model for each trace for the full data length, shape
+        (npix, ntrace).
+    doback : bool, optional
+        Fit a constant background too.  Default is True.
 
     Returns
     -------
-    spec : numpy array
-       Final flux values.
-    specerr : numpy array
-       Uncertainties in spec.
+    spec : ndarray
+        Final flux values.
+    specerr : ndarray
+        Uncertainties in spec.
     back : float
-       Background value.
+        Background value; returned only if `doback`.
     backerr : float
-       Uncertainty in background value.
+        Uncertainty in the background value; returned only if `doback`.
 
-    Example
-    -------
-
-    spec,specerr,back,backerr = _solvecol(flux,fluxerr,psf,doback=True)
-
+    Examples
+    --------
+    >>> spec, specerr, back, backerr = _solvecol(flux, fluxerr, psf, doback=True)  # doctest: +SKIP
     """
 
     # Set WEIGHT of BAD data to 0
@@ -734,44 +1053,43 @@ def _solvecol(flux,fluxerr,psf,doback=True):
         return spec,specerr
 
 def extractcol(flux,fluxerr,xcol,tr,doback=False,method='lstsq'):
-    """
-    This extracts flux of multiple spectra from a single column using empirical PSFs.
+    """Extract the flux of multiple spectra from a single column using empirical PSFs.
 
-    Extract spectrum under the assumption that a given pixel only contributes
-    to two neighboring traces, leading to a tridiagonal matrix inversion.
+    With method='tridiag', a pixel is assumed to contribute only to two
+    neighboring traces, leading to a tridiagonal matrix inversion
+    (:func:`_extractcol`); with 'lstsq' the full least-squares problem is
+    solved (:func:`_solvecol`).
 
     Parameters
     ----------
-    flux : numpy array
-       The 1D flux column.
-    fluxerr : numpy array
-       The 1D uncertainty column.
+    flux : ndarray
+        The 1D flux column.
+    fluxerr : ndarray
+        The 1D uncertainty column.
     xcol : int
-       The X column value.
+        The x column value.
     tr : Traces object
-       Traces object.
-    doback : boolean, optional
-       Subtract the background.  False by default.
-    method : str, optional
-       The method to use: 'tridiag', 'lstsq'.
-         triag: fit tridiagonal matrix
-         lstsq: full least-squares fitting
-       Default is 'lstsq'.
+        Traces object.
+    doback : bool, optional
+        Subtract the background.  Default is False.
+    method : {'lstsq', 'tridiag'}, optional
+        'tridiag': fit a tridiagonal matrix; 'lstsq': full least-squares
+        fitting.  Default is 'lstsq'.
 
     Returns
     -------
-    outstr : dict
-        The 1D output structure with FLUX, ERR, MASK, and BACK.
-    model : numpy array
-        The model 2D image
+    out : numpy structured array
+        Fields flux, err, mask, back and trace (1-based) of each trace.
+    model : ndarray
+        The model column.
 
-    Example
-    -------
+    Notes
+    -----
+    By J. Holtzman 2011.  Translated to Python by D. Nidever, May 2011.
 
-    outstr,model = extractcol(flux,fluxerr,xcol,tr)
-
-    By J. Holtzman  2011
-    Translated to Python  D.Nidever May 2011
+    Examples
+    --------
+    >>> out, model = extractcol(flux, fluxerr, xcol, tr)    # doctest: +SKIP
     """
     
     var = np.copy(fluxerr**2)
@@ -836,7 +1154,23 @@ def extractcol(flux,fluxerr,xcol,tr,doback=False,method='lstsq'):
 
 @njit()
 def extract_pmul(ylo,yhi,psf,n,m):
-    """ Multiply two traces where they overlap. Helper function for _extractcol()."""
+    """Multiply two traces' PSFs where they overlap; helper for `_extractcol`.
+
+    Parameters
+    ----------
+    ylo, yhi : ndarray of int
+        Start and stop rows of each trace's PSF.
+    psf : ndarray
+        2D array with the PSF of each trace, starting at its `ylo`.
+    n, m : int
+        Indices of the two traces.
+
+    Returns
+    -------
+    out : float
+        Sum of the product of the two PSFs over their overlap; 0 if they do
+        not overlap.
+    """
     # n - trace 1 index
     # m - trace 2 index
     ylo1 = ylo[n]
@@ -863,6 +1197,29 @@ def extract_pmul(ylo,yhi,psf,n,m):
 
 @njit
 def solvefibers(x,xvar,ngood,v,b,c,vvar):
+    """Back substitution of the tridiagonal solve in `_extractcol`.
+
+    Parameters
+    ----------
+    x, xvar : ndarray
+        Solution and variance arrays; the last element must already be set.
+        Filled in place.
+    ngood : int
+        Number of unknowns.
+    v : ndarray
+        Right-hand side after forward elimination.
+    b : ndarray
+        Diagonal after forward elimination.
+    c : ndarray
+        Upper diagonal.
+    vvar : ndarray
+        Variance of `v`.
+
+    Returns
+    -------
+    x, xvar : ndarray
+        The solution and its variance.
+    """
     for j in np.flip(np.arange(0,ngood-1)):
         x[j] = (v[j]-c[j]*x[j+1])/b[j]
         xvar[j] = (vvar[j]+c[j]**2*xvar[j+1])/b[j]**2            
@@ -870,45 +1227,44 @@ def solvefibers(x,xvar,ngood,v,b,c,vvar):
 
 @njit
 def _extractcol(flux,fluxerr,ylo,yhi,psf,doback=False):
-    """
-    This extracts flux of multiple spectra from a single column using empirical PSFs.
+    """Extract the flux of multiple spectra from a single column using empirical PSFs.
 
     Extract spectrum under the assumption that a given pixel only contributes
     to two neighboring traces, leading to a tridiagonal matrix inversion.
 
     Parameters
     ----------
-    flux : numpy array
-       The 1D flux column.
-    fluxerr : numpy array
-       The 1D uncertainty column.
-    ylo : numpy array
-       Array of Y start indexes.
-    yhi : numpy array
-       Array of Y stop indexes.
-    psf : numpy array
-       2-D array of PSF arrays for each trace.
-    doback : boolean, optional
-       Subtract the background.  False by default.
+    flux : ndarray
+        The 1D flux column.
+    fluxerr : ndarray
+        The 1D uncertainty column.
+    ylo : ndarray
+        Array of y start indices.
+    yhi : ndarray
+        Array of y stop indices.
+    psf : ndarray
+        2D array of PSF arrays for each trace.
+    doback : bool, optional
+        Subtract the background.  Default is False.
 
     Returns
     -------
-    spec : numpyarray
+    spec : ndarray
         The extracted total flux value per trace.
-    specerr : numpy array
-        Uncertainty in SPEC.
-    mask : numpy array
-        Mask for SPEC.
-    back : numpy array
+    specerr : ndarray
+        Uncertainty in spec.
+    mask : ndarray
+        Mask for spec (1 = bad).
+    back : float
         The background value.
 
-    Example
-    -------
+    Notes
+    -----
+    By J. Holtzman 2011.  Translated to Python by D. Nidever, May 2011.
 
-    spec,specerr,mask,back = _extractcol(flux,fluxerr,ylo,yhi,psf)
-
-    By J. Holtzman  2011
-    Translated to Python  D.Nidever May 2011
+    Examples
+    --------
+    >>> spec, specerr, mask, back = _extractcol(flux, fluxerr, ylo, yhi, psf)  # doctest: +SKIP
     """
 
     nflux = len(flux)

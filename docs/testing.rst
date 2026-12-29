@@ -2,11 +2,11 @@ Testing
 =======
 
 Each part is tested on synthetic data with a known answer.
-:func:`prismatic.simulate.simulate_night` writes complete raw nights: fibres or
+:func:`prismatic.simulate.simulate_night` writes complete raw nights: fibers or
 slit masks, with overscan, gain, read noise, dark current, hot pixels, cosmic rays
 and optional or wrong headers.
 
-On a synthetic fibre night (8 fibres) and a slit-mask night (8 tilted
+On a synthetic fiber night (8 fibers) and a slit-mask night (8 tilted
 slitlets), 1024 px wide and with no headers at all:
 
 * all 16 frames of each night are typed correctly;

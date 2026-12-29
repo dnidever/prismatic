@@ -11,7 +11,7 @@ This works like astrometry.net, but in one dimension.
    code as the matching stretch of the line list in wavelength. If the
    dispersion runs the other way (a < 0), the matching code is
    (1 - t3, 1 - t2).
-2. **Index.** The codes of every 4-line pattern among neighbouring
+2. **Index.** The codes of every 4-line pattern among neighboring
    reference lines go into a KD-tree. For each line, patterns are made with
    up to `nnear_ref` following lines. The reference is denser than what is
    detected, because faint and missing lines are skipped, so this has to
@@ -45,15 +45,23 @@ __all__ = ['quad_codes', 'ReferenceIndex', 'solve_blind', 'WavelengthSolution',
 def quad_codes(pos, nnear):
     """Codes of all 4-line patterns whose ends are at most `nnear` lines apart.
 
+    For lines i < a < b < j (with ``3 <= j - i <= nnear``) the code is
+    ``((p_a - p_i)/(p_j - p_i), (p_b - p_i)/(p_j - p_i))``, which does not
+    change under a linear map of the positions.
+
     Parameters
     ----------
-    pos : sorted array
+    pos : array_like
+        Sorted line positions (pixels or wavelengths).
     nnear : int
+        Largest index difference between the two end lines of a pattern.
 
     Returns
     -------
-    codes : (M, 2) array of (t2, t3)
-    idx : (M, 4) int array of line indices (p1, p2, p3, p4)
+    codes : ndarray, shape (M, 2)
+        The codes (t2, t3).
+    idx : ndarray of int, shape (M, 4)
+        Line indices (p1, p2, p3, p4) of each pattern.
     """
     pos = np.asarray(pos, float)
     n = pos.size
@@ -76,16 +84,40 @@ class ReferenceIndex:
 
     Parameters
     ----------
-    wave : array
-       Reference wavelengths.
-    strength : array, optional
-       Relative strengths; with `maxlines`, only the strongest are used.
-    nnear : int
-       How far (in lines) a pattern may reach.
+    wave : array_like
+        Reference wavelengths (sorted here).
+    strength : array_like, optional
+        Relative strengths; with `maxlines`, only the strongest are used.
+    nnear : int, optional
+        How far (in lines) a pattern may reach.  Default is 12.
     maxlines : int, optional
+        Keep only the `maxlines` strongest lines (needs `strength`).
+        Default is None (keep all).
+
+    Attributes
+    ----------
+    wave : ndarray
+        Sorted reference wavelengths.
+    strength : ndarray or None
+        Strengths in the same order.
+    nnear : int
+        Pattern reach.
+    codes : ndarray, shape (M, 2)
+        Codes of all patterns (see :func:`quad_codes`).
+    idx : ndarray of int, shape (M, 4)
+        Line indices of each pattern.
+    tree : scipy.spatial.cKDTree or None
+        Tree of the codes; None if there are none.
     """
 
     def __init__(self, wave, strength=None, nnear=12, maxlines=None):
+        """Build the index; see the class docstring.
+
+        Parameters
+        ----------
+        wave, strength, nnear, maxlines
+            See the class docstring.
+        """
         wave = np.asarray(wave, float)
         order = np.argsort(wave)
         wave = wave[order]
@@ -101,34 +133,72 @@ class ReferenceIndex:
         self.tree = cKDTree(self.codes) if len(self.codes) else None
 
     def __len__(self):
+        """Number of reference lines.
+
+        Returns
+        -------
+        n : int
+            Number of lines in the index.
+        """
         return self.wave.size
 
     def __repr__(self):
+        """Short description with the number of lines and codes.
+
+        Returns
+        -------
+        text : str
+            Representation string.
+        """
         return 'ReferenceIndex({:d} lines, {:d} codes)'.format(self.wave.size, len(self.codes))
 
 
 class WavelengthSolution:
     """A wavelength solution lambda(x) with the line matches behind it.
 
+    Parameters
+    ----------
+    function : SmoothFunction
+        lambda(x) on the domain of x (e.g. s along an aperture).
+    x : array_like
+        Matched line positions.
+    wave : array_like
+        Reference wavelengths of the matched lines.
+    nlines : int
+        Number of detected lines.
+    tol : float
+        Match tolerance, in units of x.
+    meta : dict, optional
+        Extra information (see below).
+
     Attributes
     ----------
     function : SmoothFunction
-       lambda(x) on the domain of x (e.g. s along an aperture).
-    x, wave : arrays
-       Matched line positions and reference wavelengths.
-    resid : array
-       Residuals in wavelength.
+        lambda(x).
+    x, wave : ndarray
+        Matched line positions and reference wavelengths.
+    resid : ndarray
+        Residuals in wavelength.
     rms_pix : float
-       rms of the residuals in units of x.
-    nmatch, nlines : int
-       Matched lines and detected lines.
+        rms of the residuals in units of x (inf if there are no matches).
+    nlines : int
+        Number of detected lines.
+    tol : float
+        Match tolerance, in units of x.
     meta : dict
-       p_random (chance of this many matches for one random solution),
-       p_false (the same times the number of hypotheses tested) and
-       reliable (p_false < 1e-3).
+        Includes ``p_random`` (chance of this many matches for one random
+        solution), ``p_false`` (the same times the number of hypotheses
+        tested) and ``reliable`` (p_false < 1e-3), when computed.
     """
 
     def __init__(self, function, x, wave, nlines, tol, meta=None):
+        """Store the solution and compute its residuals; see the class docstring.
+
+        Parameters
+        ----------
+        function, x, wave, nlines, tol, meta
+            See the class docstring.
+        """
         self.function = function
         self.x = np.asarray(x, float)
         self.wave = np.asarray(wave, float)
@@ -141,15 +211,54 @@ class WavelengthSolution:
 
     @property
     def nmatch(self):
+        """Number of matched lines.
+
+        Returns
+        -------
+        n : int
+            Length of `x`.
+        """
         return self.x.size
 
     def __call__(self, x):
+        """Wavelength at x.
+
+        Parameters
+        ----------
+        x : array_like
+            Positions.
+
+        Returns
+        -------
+        wave : ndarray or float
+            lambda(x).
+        """
         return self.function(x)
 
     def dispersion(self, x):
+        """Dispersion dlambda/dx at x.
+
+        Parameters
+        ----------
+        x : array_like
+            Positions.
+
+        Returns
+        -------
+        disp : ndarray or float
+            Derivative of the solution (signed).
+        """
         return self.function.derivative(x)
 
     def __repr__(self):
+        """Short description: wavelength range, matches, rms and p_false.
+
+        Returns
+        -------
+        text : str
+            Representation string; ends with "UNRELIABLE" if the solution is
+            flagged as not reliable.
+        """
         x0, x1 = self.function._cheb.domain if self.function.kind == 'poly' else (0, 0)
         w0, w1 = self.function(x0), self.function(x1)
         return ('WavelengthSolution({:.2f}-{:.2f}, {:d}/{:d} lines, rms {:.3f} px, '
@@ -161,7 +270,25 @@ class WavelengthSolution:
 def match_lines(xpred_wave, ref_wave, tol_wave):
     """One-to-one matches of predicted wavelengths to reference lines.
 
-    Returns (detected index, reference index) arrays.
+    Each predicted wavelength is paired with its nearest reference line if it
+    is within the tolerance; when several detected lines pair with the same
+    reference line, only the closest is kept.
+
+    Parameters
+    ----------
+    xpred_wave : array_like
+        Predicted wavelengths of the detected lines.
+    ref_wave : array_like
+        Sorted reference wavelengths (at least 2).
+    tol_wave : float or array_like
+        Match tolerance in wavelength, scalar or one per detected line.
+
+    Returns
+    -------
+    det_idx : ndarray of int
+        Indices of the matched detected lines, in increasing order.
+    ref_idx : ndarray of int
+        Indices of the matching reference lines.
     """
     ref = np.asarray(ref_wave)
     pw = np.asarray(xpred_wave)
@@ -186,11 +313,37 @@ def match_lines(xpred_wave, ref_wave, tol_wave):
 
 
 def fit_solution(x, wave, deg, domain, weights=None, clip=3.0, niter=3, floor_pix=0.05):
-    """Robust Chebyshev fit lambda(x).  Returns (SmoothFunction, good mask).
+    """Robust Chebyshev fit lambda(x).
 
     Points beyond `clip` robust sigmas are dropped, but the sigma is never
     taken below `floor_pix` pixels (a near-perfect fit must not reject good
     lines over a few thousandths of a pixel).
+
+    Parameters
+    ----------
+    x : array_like
+        Line positions.
+    wave : array_like
+        Wavelengths of the lines.
+    deg : int
+        Polynomial degree; lowered to ``max(len(x) - 2, 1)`` if needed.
+    domain : tuple of float
+        (xmin, xmax) domain of the Chebyshev series.
+    weights : array_like, optional
+        Fit weights.  Default is None (equal weights).
+    clip : float, optional
+        Clipping threshold, in robust sigma.  Default is 3.0.
+    niter : int, optional
+        Maximum number of fit-and-clip iterations.  Default is 3.
+    floor_pix : float, optional
+        Floor on the clipping sigma, in pixels.  Default is 0.05.
+
+    Returns
+    -------
+    func : SmoothFunction
+        The fitted polynomial.
+    good : ndarray of bool
+        Lines kept in the fit.
     """
     x = np.asarray(x, float)
     wave = np.asarray(wave, float)
@@ -213,7 +366,27 @@ def fit_solution(x, wave, deg, domain, weights=None, clip=3.0, niter=3, floor_pi
 
 
 def _hypotheses(xdet, index, nnear, tol, flip):
-    """Local linear hypotheses (a, b, xcentre) from matching codes."""
+    """Local linear hypotheses from matching codes.
+
+    Parameters
+    ----------
+    xdet : ndarray
+        Sorted detected line positions.
+    index : ReferenceIndex
+        Index of the reference codes.
+    nnear : int
+        Pattern reach among detected lines.
+    tol : float
+        Code-space search radius.
+    flip : bool
+        Look up the codes of a reversed dispersion, (1 - t3, 1 - t2).
+
+    Returns
+    -------
+    hyp : ndarray, shape (H, 3)
+        ``(a, b, xcenter)`` of each hypothesis lambda = a x + b, with xcenter
+        the mean position of the pattern's four lines.
+    """
     codes, didx = quad_codes(xdet, nnear)
     if len(codes) == 0 or index.tree is None:
         return np.zeros((0, 3))
@@ -246,29 +419,45 @@ def solve_blind(x, ref, flux=None, x_err=None, domain=None, deg=4, nnear=6, tol=
 
     Parameters
     ----------
-    x : array
-       Detected line positions (pixels, or s along an aperture).
-    ref : ReferenceIndex or array of wavelengths
-    flux : array, optional
-       Line fluxes; the brightest `maxdet` lines are used for the patterns.
-    domain : (xmin, xmax), optional
-       Range of x the solution is for (default the range of x).
-    deg : int
-       Final polynomial degree.
-    nnear : int
-       Pattern reach among detected lines.
-    tol : float
-       Code tolerance.
-    window : float
-       Fraction of the domain used to verify a local hypothesis.
+    x : array_like
+        Detected line positions (pixels, or s along an aperture).
+    ref : ReferenceIndex or array_like
+        Reference index, or an array of reference wavelengths.
+    flux : array_like, optional
+        Line fluxes; the brightest `maxdet` lines are used for the patterns.
+    x_err : array_like, optional
+        Position errors; used to set the default `tol_pix`.
+    domain : tuple of float, optional
+        (xmin, xmax) range of x the solution is for (default the range of x).
+    deg : int, optional
+        Final polynomial degree.  Default is 4.
+    nnear : int, optional
+        Pattern reach among detected lines.  Default is 6.
+    tol : float, optional
+        Code tolerance.  Default is 0.006.
+    window : float, optional
+        Fraction of the domain used to verify a local hypothesis.
+        Default is 0.12.
     tol_pix : float, optional
-       Match tolerance in x units (default 3x the median position error, at
-       least 0.5).
-    wave_range, disp_range : optional priors (min, max).
+        Match tolerance in x units.  Default is 3 times the median position
+        error, at least 0.3 (0.3 if `x_err` is not given).
+    maxdet : int, optional
+        Number of the brightest lines used for the patterns.  Default is 60.
+    ntry : int, optional
+        Maximum number of distinct hypotheses grown.  Default is 40.
+    wave_range : tuple of float, optional
+        (min, max) prior on the wavelength range covered.
+    disp_range : tuple of float, optional
+        (min, max) prior on the absolute dispersion.
+    verbose : bool, optional
+        Print progress.  Default is False.
 
     Returns
     -------
-    WavelengthSolution, or None if nothing convincing was found.
+    sol : WavelengthSolution or None
+        The best solution (smallest chance probability), or None if nothing
+        convincing was found.  ``sol.meta`` holds the significance (see
+        :func:`_significance`) and ``ntried``.
     """
     if not isinstance(ref, ReferenceIndex):
         ref = ReferenceIndex(ref)
@@ -370,14 +559,36 @@ def solve_blind(x, ref, flux=None, x_err=None, domain=None, deg=4, nnear=6, tol=
 
 
 def _significance(sol, nlines, rw, domain, tol_pix, nhyp, threshold=1e-3):
-    """Chance that a wrong solution matches this well; sets sol.meta.
+    """Chance that a wrong solution matches this well; sets ``sol.meta``.
 
     Each detected line lands within +-tol of some reference line at random
-    with probability p = 2 tol |dlambda/dx| rho (rho the reference density).
-    The four lines of the seed pattern match by construction, so they are
-    not counted.  p_false multiplies by the number of hypotheses
-    tested (look-elsewhere), and the solution is called reliable if p_false
-    is below `threshold`.
+    with probability p = 2 tol |dlambda/dx| rho (rho the reference density
+    within +-50 dispersions of its predicted wavelength).  The four lines of
+    the seed pattern match by construction, so they are not counted.
+    p_false multiplies by the number of hypotheses tested (look-elsewhere),
+    and the solution is called reliable if p_false is below `threshold`.
+
+    Parameters
+    ----------
+    sol : WavelengthSolution
+        Solution; ``sol.meta['xall']`` must hold all detected positions.
+    nlines : int
+        Number of detected lines (not used).
+    rw : ndarray
+        Sorted reference wavelengths.
+    domain : tuple of float
+        Domain of x (not used).
+    tol_pix : float
+        Match tolerance in x units.
+    nhyp : int
+        Number of hypotheses tested.
+    threshold : float, optional
+        p_false below which the solution is reliable.  Default is 1e-3.
+
+    Notes
+    -----
+    Sets ``p_line``, ``logp``, ``p_random``, ``nhypotheses``, ``p_false`` and
+    ``reliable`` in ``sol.meta``.  Returns nothing.
     """
     from scipy.stats import binom
     # chance of a match for every detected line, from the reference density
@@ -408,10 +619,30 @@ def _fit_best_degree(x, wave, maxdeg, domain, cap_pix=0.3):
     """Robust fit with the degree (1..maxdeg) chosen by the BIC.
 
     Extra terms that the lines do not need make the solution swing beyond
-    the outermost lines, so the lowest adequate degree is preferred.  All
-    degrees are judged on the same lines, with residuals capped at
-    `cap_pix` pixels (a truncated-quadratic loss), so a fit that clips a
-    line does not look better for it.
+    the outermost lines, so the lowest adequate degree is preferred (a higher
+    degree must lower the BIC by more than 2).  All degrees are judged on the
+    same lines, with residuals capped at `cap_pix` pixels (a truncated-quadratic
+    loss), so a fit that clips a line does not look better for it.
+
+    Parameters
+    ----------
+    x : array_like
+        Line positions.
+    wave : array_like
+        Wavelengths of the lines.
+    maxdeg : int
+        Highest degree tried.
+    domain : tuple of float
+        (xmin, xmax) domain of the fit.
+    cap_pix : float, optional
+        Residual cap, in pixels.  Default is 0.3.
+
+    Returns
+    -------
+    func : SmoothFunction
+        The chosen fit.
+    good : ndarray of bool
+        Lines kept in it.
     """
     x = np.asarray(x, float)
     wave = np.asarray(wave, float)
@@ -434,8 +665,26 @@ def _fit_best_degree(x, wave, maxdeg, domain, cap_pix=0.3):
 
 
 def _plausible(func, domain, a0, maxratio=3.0):
-    """A dispersion that keeps its sign and varies by less than `maxratio`
-    over the domain, and stays within a factor `maxratio` of the hypothesis."""
+    """Check that a solution's dispersion is physically plausible.
+
+    Parameters
+    ----------
+    func : SmoothFunction
+        Candidate lambda(x).
+    domain : tuple of float
+        Range of x checked (65 points).
+    a0 : float
+        Dispersion of the starting hypothesis.
+    maxratio : float, optional
+        Largest allowed ratio.  Default is 3.0.
+
+    Returns
+    -------
+    ok : bool
+        True if the dispersion keeps the sign of `a0`, varies by less than
+        `maxratio` over the range, and stays within a factor `maxratio` of
+        ``|a0|``.
+    """
     xs = np.linspace(domain[0], domain[1], 65)
     d = func.derivative(xs)
     if np.any(np.sign(d) != np.sign(a0)):
@@ -455,8 +704,42 @@ def _grow(x, rw, a, b, xc, domain, deg, tol_pix, window, start=0.04, step=0.1,
     Lines are matched strictly: tol_pix inside the fitted range, and outside
     it 1.5 tol_pix plus the extrapolation uncertainty (the difference from a
     fit one degree lower), at most max(3, 4 tol_pix).  With a dense line list
-    a looser tolerance gives many chance matches.  The degree rises with the number of matched lines (about 5 per
-    coefficient).  At the end every line is matched at the full degree.
+    a looser tolerance gives many chance matches.  The degree rises with the
+    number of matched lines (about 2 per coefficient while growing).  At the
+    end :func:`_finalize` matches every line at the full degree.
+
+    Parameters
+    ----------
+    x : ndarray
+        Sorted detected line positions.
+    rw : ndarray
+        Sorted reference wavelengths.
+    a, b : float
+        Hypothesis lambda = a x + b.
+    xc : float
+        Center of the seed pattern.
+    domain : tuple of float
+        (xmin, xmax) domain of the solution.
+    deg : int
+        Final polynomial degree.
+    tol_pix : float
+        Match tolerance in x units.
+    window : float
+        Verification window fraction (not used here).
+    start : float, optional
+        Initial half-range as a fraction of the domain.  Default is 0.04.
+    step : float, optional
+        Growth per iteration as a fraction of the fitted range.  Default is 0.1.
+    tol_min : float, optional
+        Smallest match tolerance, in pixels.  Default is 0.05.
+    crowd : float, optional
+        Reference lines with a neighbor closer than `crowd` pixels are left
+        out while enough isolated ones remain.  Default is 3.0.
+
+    Returns
+    -------
+    sol : WavelengthSolution or None
+        The grown solution, or None if the hypothesis fails.
     """
     span = domain[1] - domain[0]
     func = SmoothFunction.poly(Chebyshev.fit([domain[0], domain[1]],
@@ -543,11 +826,46 @@ def _grow(x, rw, a, b, xc, domain, deg, tol_pix, window, start=0.04, step=0.1,
 
 
 def _finalize(x, rw, func, domain, deg, tol_pix, a, near, crowd=3.0, tol_min=0.05):
-    """Final passes from a solution that covers the domain (see `_grow`)."""
+    """Final passes from a solution that covers the domain (see `_grow`).
+
+    Matches all lines at full degree with a tolerance that shrinks toward a
+    few times the residual scatter, then removes lines that stand out in a
+    leave-one-out check.
+
+    Parameters
+    ----------
+    x : ndarray
+        Sorted detected line positions.
+    rw : ndarray
+        Sorted reference wavelengths.
+    func : SmoothFunction
+        Starting solution.
+    domain : tuple of float
+        (xmin, xmax) domain of the solution.
+    deg : int
+        Highest polynomial degree.
+    tol_pix : float
+        Starting match tolerance in x units.
+    a : float
+        Dispersion of the hypothesis (for :func:`_plausible`).
+    near : ndarray
+        Distance of each reference line to its nearest neighbor.
+    crowd : float, optional
+        Crowding threshold, in pixels.  Default is 3.0.
+    tol_min : float, optional
+        Smallest match tolerance, in pixels.  Default is 0.05.
+
+    Returns
+    -------
+    sol : WavelengthSolution or None
+        The solution, with ``meta`` holding ``deg``, ``xall``, ``nmatch_all``
+        and ``tol_final``; None if too few lines match or the dispersion is
+        not plausible.
+    """
     # final passes over everything at full degree; the tolerance shrinks
-    # towards a few times the residual scatter, which removes chance matches
+    # toward a few times the residual scatter, which removes chance matches
     # picked up while extrapolating (they bias the fit, so do it gradually)
-    # (reference lines with a neighbour within `crowd` pixels are blended in
+    # (reference lines with a neighbor within `crowd` pixels are blended in
     # the lamp, so their measured centroids are pulled: they are left out
     # of the final fits when enough isolated lines remain)
     tol = tol_pix
@@ -589,7 +907,7 @@ def _finalize(x, rw, func, domain, deg, tol_pix, a, near, crowd=3.0, tol_min=0.0
         di, rj = np.delete(di, worst), np.delete(rj, worst)
         func, _ = fit_solution(x[di], rw[rj], ncoef-1, domain, niter=1)
     # all lines that match the final solution (blended ones included) count
-    # towards its significance
+    # toward its significance
     disp = np.abs(func.derivative(x))
     dall, rall = match_lines(func(x), rw, tol*disp)
     return WavelengthSolution(func, x[di], rw[rj], nlines=x.size, tol=tol_pix,
@@ -603,15 +921,34 @@ def refine_solution(x, ref, guess, domain, deg=4, tol_pix=None, x_err=None, tol_
 
     Parameters
     ----------
-    x : detected line positions
-    ref : ReferenceIndex or array of wavelengths
-    guess : callable lambda(x) (e.g. from another aperture, shifted)
-    nhyp : int
-       Number of guesses tried (for the false-alarm probability).
-    tol_start : float
-       Initial match tolerance in pixels (the guess's accuracy).
+    x : array_like
+        Detected line positions.
+    ref : ReferenceIndex or array_like
+        Reference index, or an array of reference wavelengths.
+    guess : callable
+        Approximate lambda(x) (e.g. from another aperture, shifted).
+    domain : tuple of float
+        (xmin, xmax) domain of the solution.
+    deg : int, optional
+        Highest polynomial degree.  Default is 4.
+    tol_pix : float, optional
+        Final match tolerance in x units.  Default is 3 times the median of
+        `x_err`, at least 0.3 (0.3 if `x_err` is not given).
+    x_err : array_like, optional
+        Position errors; used to set the default `tol_pix`.
+    tol_start : float, optional
+        Initial match tolerance in pixels (the guess's accuracy).
+        Default is 1.5.
+    nhyp : int, optional
+        Number of guesses tried (for the false-alarm probability).
+        Default is 1.
+    crowd : float, optional
+        Crowding threshold for reference lines, in pixels.  Default is 3.0.
 
-    Returns WavelengthSolution or None.
+    Returns
+    -------
+    sol : WavelengthSolution or None
+        The solution (``meta['method'] = 'guess'``), or None if it fails.
     """
     if not isinstance(ref, ReferenceIndex):
         ref = ReferenceIndex(ref)
@@ -651,23 +988,49 @@ def transfer_solution(ref_s, ref_flux, ref_func, s, flux, x, ref, domain, x_err=
     """Wavelength solution of an aperture from a solved one with a similar arc.
 
     The two arc spectra are cross-correlated in s.  Each of the `npeaks`
-    best lags gives a guess lambda(s) = ref_func(s + lag), refined with
-    `refine_solution`.  The look-elsewhere factor is the number of
+    best lags gives a guess lambda(s) = ref_func(s - lag), refined with
+    :func:`refine_solution`.  The look-elsewhere factor is the number of
     independent lags searched (range / fwhm), not the size of a blind search,
     so far fewer lines are needed for a reliable answer.
 
     Parameters
     ----------
-    ref_s, ref_flux : arc spectrum of the solved aperture
-    ref_func : its wavelength solution lambda(s)
-    s, flux : arc spectrum of this aperture
-    x : detected line positions in this aperture
+    ref_s, ref_flux : array_like
+        Arc spectrum (positions and flux) of the solved aperture.
+    ref_func : callable
+        Its wavelength solution lambda(s).
+    s, flux : array_like
+        Arc spectrum of this aperture.
+    x : array_like
+        Detected line positions in this aperture.
+    ref : ReferenceIndex or array_like
+        Reference index, or an array of reference wavelengths.
+    domain : tuple of float
+        (smin, smax) domain of the solution.
+    x_err : array_like, optional
+        Position errors of the lines.
+    deg : int, optional
+        Highest polynomial degree.  Default is 4.
+    maxlag : float, optional
+        Largest lag searched, in samples.  Default is 0.75 times the larger
+        of ``domain[1]`` and ``max(ref_s)``.
+    npeaks : int, optional
+        Number of correlation peaks tried.  Default is 3.
+    fwhm : float, optional
+        Line FWHM in samples; sets the separation of peaks and the number of
+        independent lags.  Default is 2.5.
+
+    Returns
+    -------
+    sol : WavelengthSolution or None
+        The best solution, with ``meta['lag']``, or None.
     """
     if not isinstance(ref, ReferenceIndex):
         ref = ReferenceIndex(ref)
     L = max(domain[1], np.max(ref_s))
     grid = np.arange(-np.ceil(L), np.ceil(L) + 1.0)
     def prep(ss, ff):
+        """Resample a spectrum on the lag grid, subtract its median, clip at zero."""
         ff = np.nan_to_num(np.asarray(ff, float))
         g = np.interp(grid, ss, ff, left=0.0, right=0.0)
         g = g - np.median(g[g != 0]) if np.any(g != 0) else g

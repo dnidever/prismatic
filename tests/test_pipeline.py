@@ -233,7 +233,7 @@ def test_fiber_flat_and_sky(fiber_night):
     for j, (sp, k) in enumerate(zip(cal, order)):
         f = sp.flux/sp.width
         if truth['objects'][k] is None:
-            # sky fibres: nothing left but noise
+            # sky fibers: nothing left but noise
             assert abs(np.nanmedian(f[20:-20])) < 1.0
             continue
         lam = sp.wave
@@ -242,7 +242,7 @@ def test_fiber_flat_and_sky(fiber_night):
             a -= 0.4*np.exp(-0.5*((lam - w)/3.0)**2)
         expect = truth['objects'][k]*(lam/6000.)**-1*a*15/truth['gain']
         ratios.append(np.nanmedian(f[20:-20]/expect[20:-20]))
-    # after flat-fielding all fibres share one throughput (the median)
+    # after flat-fielding all fibers share one throughput (the median)
     assert np.allclose(ratios, np.median(thr), rtol=0.05)
 
 

@@ -24,13 +24,37 @@ TYPES = ('bias', 'dark', 'flat', 'arc', 'science', 'standard')
 
 
 class CLIError(Exception):
-    """An error to report as one line, without a traceback."""
+    """An error to report as one line, without a traceback.
+
+    Raised by the command functions for problems the user can fix (a
+    missing file, an output directory that already holds a reduction, an
+    unreadable spectrum).  :func:`main` prints the message and returns
+    exit status 1.
+    """
 
 
 # --------------------------------------------------------------------------
 # argument types
 def _type_pair(text):
-    """FILE=TYPE for --type."""
+    """Parse a ``FILE=TYPE`` argument for ``--type``.
+
+    Parameters
+    ----------
+    text : str
+        The argument, e.g. ``"r0042.fits=arc"``.
+
+    Returns
+    -------
+    name : str
+        The base name of the file (any directory is dropped).
+    typ : str
+        The frame type, in lower case; one of :data:`TYPES`.
+
+    Raises
+    ------
+    argparse.ArgumentTypeError
+        If there is no ``=`` or the type is not one of :data:`TYPES`.
+    """
     if '=' not in text:
         raise argparse.ArgumentTypeError('expected FILE=TYPE, got {!r}'.format(text))
     name, typ = text.split('=', 1)
@@ -42,6 +66,25 @@ def _type_pair(text):
 
 
 def _int_list(text):
+    """Parse a comma-separated list of integers, e.g. ``"3,17,29"``.
+
+    Spaces and empty items are ignored.
+
+    Parameters
+    ----------
+    text : str
+        The argument.
+
+    Returns
+    -------
+    list of int
+        The integers, in the order given.
+
+    Raises
+    ------
+    argparse.ArgumentTypeError
+        If an item is not an integer.
+    """
     try:
         return [int(v) for v in text.replace(' ', '').split(',') if v != '']
     except ValueError:
@@ -49,6 +92,24 @@ def _int_list(text):
 
 
 def _range(text):
+    """Parse a ``MIN,MAX`` pair of numbers.
+
+    Parameters
+    ----------
+    text : str
+        The argument, e.g. ``"4000,7000"``.  The two values may be given
+        in either order.
+
+    Returns
+    -------
+    tuple of float
+        ``(low, high)``, sorted so that ``low <= high``.
+
+    Raises
+    ------
+    argparse.ArgumentTypeError
+        If the text is not two comma-separated numbers.
+    """
     try:
         lo, hi = [float(v) for v in text.replace(' ', '').split(',')]
     except ValueError:
@@ -57,6 +118,25 @@ def _range(text):
 
 
 def _generic_pair(text):
+    """Parse a ``NAME=VALUE`` argument for ``--override``.
+
+    Parameters
+    ----------
+    text : str
+        The argument.  It is split at the first ``=``.
+
+    Returns
+    -------
+    name : str
+        The name, with surrounding spaces removed.
+    value : str
+        The value, with surrounding spaces removed (not converted).
+
+    Raises
+    ------
+    argparse.ArgumentTypeError
+        If there is no ``=``.
+    """
     if '=' not in text:
         raise argparse.ArgumentTypeError('expected NAME=VALUE, got {!r}'.format(text))
     k, v = text.split('=', 1)
@@ -64,7 +144,24 @@ def _generic_pair(text):
 
 
 def _overrides(a):
-    """Collect the override options into the dict that reduce() takes."""
+    """Collect the override options into the dict that :func:`~prismatic.reduce` takes.
+
+    Generic ``--override NAME=VALUE`` pairs go in first (``gain`` and
+    ``readnoise`` converted to float, ``sky_fibers`` to a list of int),
+    then the ``--type`` pairs (keyed by file name), then the dedicated
+    options ``--gain``, ``--readnoise``, ``--kind`` and ``--sky-fibers``,
+    which win over a generic override of the same name.
+
+    Parameters
+    ----------
+    a : argparse.Namespace
+        The parsed arguments.  Missing attributes are treated as not set.
+
+    Returns
+    -------
+    dict
+        Override name (or frame file name) -> value.
+    """
     out = {}
     for k, v in getattr(a, 'override', None) or []:
         if k in ('gain', 'readnoise'):
@@ -84,12 +181,52 @@ def _overrides(a):
 
 
 def _check_exists(path):
+    """Raise a :class:`CLIError` if a path does not exist.
+
+    Parameters
+    ----------
+    path : str
+        File or directory that must exist.
+
+    Raises
+    ------
+    CLIError
+        If `path` does not exist.
+    """
     if not os.path.exists(path):
         raise CLIError('{}: no such file or directory'.format(path))
 
 
 def _read_spectrum(path, ext=None, column=None):
-    """Read a 1D spectrum: a FITS image or table, or a text file."""
+    """Read a 1D spectrum: a FITS image or table, or a text file.
+
+    For a FITS file, the HDU `ext` is used if given, otherwise the first
+    HDU with data.  A table HDU gives its `column` (default ``"flux"``,
+    matched without regard to case); an image HDU must be 1D or 2D with
+    one row or column.  A text file is read with ``#`` and ``%`` comments;
+    the flux is column `column` if given, otherwise the last column.
+
+    Parameters
+    ----------
+    path : str
+        The file.  FITS is recognized by the extension (``.fits``,
+        ``.fit``, ``.fts``, ``.fits.gz``, ``.fit.gz``).
+    ext : int, optional
+        FITS HDU to read.  Default None (the first HDU with data).
+    column : str or int, optional
+        Table column name (FITS) or column index (text).  Default None.
+
+    Returns
+    -------
+    numpy.ndarray
+        The flux, as a 1D float array.
+
+    Raises
+    ------
+    CLIError
+        If the file is missing, has no such column, has no data, holds
+        data of more than one dimension, or cannot be read as text.
+    """
     import numpy as np
     _check_exists(path)
     low = path.lower()
@@ -126,6 +263,17 @@ def _read_spectrum(path, ext=None, column=None):
 
 
 def _add_override_options(p, detector=True):
+    """Add the "overrides" option group to a subcommand parser.
+
+    Parameters
+    ----------
+    p : argparse.ArgumentParser
+        The subcommand parser.
+    detector : bool, optional
+        If True (default), also add ``--gain``, ``--readnoise``, ``--kind``
+        and ``--sky-fibers``.  ``--type`` and the hidden ``--override`` are
+        always added.
+    """
     g = p.add_argument_group('overrides (each replaces an automatic decision)')
     g.add_argument('-t', '--type', action='append', type=_type_pair, metavar='FILE=TYPE',
                    help="set a frame's type, e.g. r0042.fits=arc (repeatable)")
@@ -134,12 +282,19 @@ def _add_override_options(p, detector=True):
         g.add_argument('--readnoise', type=float, metavar='ADU', help='read noise')
         g.add_argument('--kind', choices=['fiber', 'slit'], help='aperture kind')
         g.add_argument('--sky-fibers', type=_int_list, metavar='I,J,...',
-                       help='indices of the sky fibres, e.g. 3,17,29')
+                       help='indices of the sky fibers, e.g. 3,17,29')
     g.add_argument('--override', action='append', type=_generic_pair, metavar='NAME=VALUE',
                    help=argparse.SUPPRESS)
 
 
 def _add_output_options(p):
+    """Add the mutually exclusive ``--verbose`` / ``--quiet`` options.
+
+    Parameters
+    ----------
+    p : argparse.ArgumentParser
+        The subcommand parser.
+    """
     g = p.add_argument_group('output')
     v = g.add_mutually_exclusive_group()
     v.add_argument('-v', '--verbose', action='store_true',
@@ -149,6 +304,15 @@ def _add_output_options(p):
 
 # --------------------------------------------------------------------------
 def build_parser():
+    """Build the argument parser for the ``prismatic`` command.
+
+    Returns
+    -------
+    argparse.ArgumentParser
+        The parser, with the subcommands ``run`` (alias ``reduce``),
+        ``classify``, ``wavecal``, ``log``, ``simulate`` and ``version``.
+        The chosen subcommand is stored in the ``command`` attribute.
+    """
     from . import __version__
     p = argparse.ArgumentParser(
         prog='prismatic',
@@ -206,7 +370,7 @@ def build_parser():
     w.add_argument('--ext', type=int, help='FITS HDU to read')
     w.add_argument('--column', help='table column (FITS name or text column index)')
     w.add_argument('--lsf', action='store_true',
-                   help='also fit the line spread function (Gauss-Hermite, Gaussian centre zero); '
+                   help='also fit the line spread function (Gauss-Hermite, Gaussian center zero); '
                         'with -o writes PREFIX_lsf.fits')
     w.add_argument('--json', action='store_true', help='print the result as JSON')
     _add_output_options(w)
@@ -224,7 +388,7 @@ def build_parser():
                                     'OUTDIR/truth.json, and its lamp line list.')
     sm.add_argument('outdir', metavar='OUTDIR')
     sm.add_argument('--kind', default='fiber', choices=['fiber', 'slit'],
-                    help='fibres or a slit mask (default: %(default)s)')
+                    help='fibers or a slit mask (default: %(default)s)')
     sm.add_argument('--seed', type=int, default=0, help='random seed (default: %(default)s)')
     sm.add_argument('--no-headers', action='store_true', help='write no header keywords')
 
@@ -234,6 +398,28 @@ def build_parser():
 
 # --------------------------------------------------------------------------
 def cmd_run(a):
+    """Run ``prismatic run``: reduce a directory of raw frames.
+
+    Calls :func:`~prismatic.reduce` with the line list (unless
+    ``--no-wavelength``) and the overrides, then prints the summary and
+    the number of warnings unless ``--quiet``.
+
+    Parameters
+    ----------
+    a : argparse.Namespace
+        The parsed arguments.
+
+    Returns
+    -------
+    int
+        Exit status, 0.
+
+    Raises
+    ------
+    CLIError
+        If the raw directory or line list is missing, or the output
+        directory already holds a reduction and ``--force`` was not given.
+    """
     from .pipeline import reduce
     _check_exists(a.raw)
     if a.linelist is not None and not os.path.isfile(a.linelist):
@@ -254,6 +440,29 @@ def cmd_run(a):
 
 
 def cmd_classify(a):
+    """Run ``prismatic classify``: classify the frames and print a table.
+
+    The overscan is found from the brightest frame (by its 99th
+    percentile) and subtracted from every frame of the same shape before
+    classification.  Prints the dispersion axis and, for each frame, the
+    type, confidence and header type (or JSON with ``--json``).  Warnings
+    go to standard error.
+
+    Parameters
+    ----------
+    a : argparse.Namespace
+        The parsed arguments.
+
+    Returns
+    -------
+    int
+        Exit status, 0.
+
+    Raises
+    ------
+    CLIError
+        If the directory is missing or holds no FITS images.
+    """
     import json
     import numpy as np
     from .io import read_frames
@@ -294,6 +503,29 @@ def cmd_classify(a):
 
 
 def cmd_wavecal(a):
+    """Run ``prismatic wavecal``: blind wavelength solution of one spectrum.
+
+    Reads the spectrum, solves it with
+    :func:`~prismatic.wavecal.solve_arc`, prints the solution (or JSON
+    with ``--json``) and, with ``--output``, writes ``PREFIX_wave.txt``,
+    ``PREFIX_lines.ecsv`` and, with ``--lsf``, ``PREFIX_lsf.fits``.
+
+    Parameters
+    ----------
+    a : argparse.Namespace
+        The parsed arguments.
+
+    Returns
+    -------
+    int
+        Exit status: 0 for a reliable solution, 1 if no solution was found
+        or it is not reliable.
+
+    Raises
+    ------
+    CLIError
+        If the spectrum cannot be read or the line list is missing.
+    """
     import json
     import numpy as np
     from .wavecal import solve_arc
@@ -335,7 +567,7 @@ def cmd_wavecal(a):
     if a.json:
         print(json.dumps(info, indent=1))
     elif not a.quiet:
-        print('wavelength  {:.3f} -> {:.3f}   dispersion {:+.5f} per pixel (centre)'.format(
+        print('wavelength  {:.3f} -> {:.3f}   dispersion {:+.5f} per pixel (center)'.format(
             info['wave_start'], info['wave_end'], info['dispersion_mid']))
         print('matched     {:d} of {:d} lines   rms {:.3f} px   degree {:d}'.format(
             info['nmatch'], info['nlines'], info['rms_pix'], info['degree']))
@@ -344,7 +576,7 @@ def cmd_wavecal(a):
         if lsf is not None:
             L = info['lsf']
             hs = '  '.join('h{}={:+.3f}'.format(n, v) for n, v in L['h_mid'].items() if n != '1')
-            print('LSF         {}, FWHM {:.2f} px, R = {:.0f} (centre); {}'.format(
+            print('LSF         {}, FWHM {:.2f} px, R = {:.0f} (center); {}'.format(
                 'Gauss-Hermite order {}'.format(L['horder']) if L['horder'] else 'Gaussian',
                 L['fwhm_pix_mid'], L['resolution_mid'], hs or 'symmetric'))
         if a.verbose:
@@ -360,6 +592,24 @@ def cmd_wavecal(a):
 
 
 def cmd_log(a):
+    """Run ``prismatic log``: print the decision log of a reduction.
+
+    Parameters
+    ----------
+    a : argparse.Namespace
+        The parsed arguments.  ``a.path`` is a product directory (its
+        ``decisions.json`` is read) or the log file itself.
+
+    Returns
+    -------
+    int
+        Exit status, 0.
+
+    Raises
+    ------
+    CLIError
+        If no decision log is found.
+    """
     from .pipeline import DecisionLog
     path = a.path
     if os.path.isdir(path):
@@ -379,6 +629,22 @@ def cmd_log(a):
 
 
 def cmd_simulate(a):
+    """Run ``prismatic simulate``: write a synthetic night of raw frames.
+
+    Writes the frames and ``truth.json`` with
+    :func:`~prismatic.simulate.simulate_night`, plus the lamp line list
+    as ``OUTDIR/linelist.txt``.
+
+    Parameters
+    ----------
+    a : argparse.Namespace
+        The parsed arguments.
+
+    Returns
+    -------
+    int
+        Exit status, 0.
+    """
     import numpy as np
     from .simulate import simulate_night
     truth = simulate_night(a.outdir, kind=a.kind, seed=a.seed,
@@ -392,6 +658,18 @@ def cmd_simulate(a):
 
 
 def cmd_version(a):
+    """Run ``prismatic version``: print the version.
+
+    Parameters
+    ----------
+    a : argparse.Namespace
+        The parsed arguments (not used).
+
+    Returns
+    -------
+    int
+        Exit status, 0.
+    """
     from . import __version__
     print('prismatic ' + __version__)
     return 0
@@ -402,6 +680,21 @@ COMMANDS = {'run': cmd_run, 'reduce': cmd_run, 'classify': cmd_classify, 'waveca
 
 
 def main(argv=None):
+    """Entry point of the ``prismatic`` command.
+
+    Parameters
+    ----------
+    argv : list of str, optional
+        Command-line arguments, without the program name.  Default None
+        (use ``sys.argv[1:]``).
+
+    Returns
+    -------
+    int
+        Exit status: 0 on success, 1 on an error (reported as one line;
+        with ``--verbose`` other exceptions are raised with a traceback),
+        130 if interrupted.  Usage errors exit with status 2 from argparse.
+    """
     p = build_parser()
     a = p.parse_args(argv)
     try:

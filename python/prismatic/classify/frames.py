@@ -17,7 +17,7 @@ Features of each frame, after overscan subtraction:
 - **brightness**: the 99th percentile level. Flats are the brightest smooth
   frames of a set.
 - **dominance**: share of the light in the brightest aperture. A standard
-  star puts most of the light in one fibre or slit.
+  star puts most of the light in one fiber or slit.
 
 The frames are judged as a set. The dispersion axis comes from a
 confidence-weighted vote over the lit frames. Flats are frames close to the
@@ -38,7 +38,34 @@ TYPES = ('bias', 'dark', 'flat', 'arc', 'science', 'standard')
 
 
 def frame_features(im, rn, axis=None, gain=1.0):
-    """Features of one overscan-subtracted image (see module docstring)."""
+    """Measure the features of one overscan-subtracted image.
+
+    See the module docstring for what each feature means.  Cosmic rays are
+    replaced by the 5x5 median before the features are measured.
+
+    Parameters
+    ----------
+    im : array_like
+        2D overscan-subtracted image.
+    rn : float
+        Read noise in ADU.
+    axis : {'x', 'y'}, optional
+        Dispersion axis.  Default None: the axis is voted on with
+        :func:`~prismatic.tracing.dispersion_axis` (stored as
+        ``'axis_vote'``) and the axis-dependent features are measured
+        along x.
+    gain : float, optional
+        Gain in electrons per ADU, for the errors.  Default 1.0.
+
+    Returns
+    -------
+    dict
+        ``'median'``, ``'p99'``, ``'lit'``, ``'crs'``, ``'base'``,
+        ``'lineness_x'``, ``'lineness_y'``, ``'lineness'``, ``'axis'``,
+        ``'cross'`` (cross-dispersion profile), ``'spec'`` (spectrum along
+        the dispersion), ``'floor'``, ``'dominance'`` and, when `axis` is
+        None, ``'axis_vote'`` (axis, confidence).
+    """
     im = np.asarray(im, float)
     err = np.sqrt(rn**2 + np.maximum(im, 0)/gain)
     cr = cosmic_ray_mask(im, err)
@@ -86,7 +113,29 @@ def frame_features(im, rn, axis=None, gain=1.0):
 
 
 def _lineness(work, base):
-    """(lineness, cross profile, spectrum) with the dispersion along axis 1."""
+    """Measure the lineness of an image with the dispersion along axis 1.
+
+    The spectrum is the mean of the lit rows (above 30% of the peak of the
+    cross profile) minus `base`; lineness is the positive part of the
+    spectrum minus its 31-pixel running median, divided by the positive
+    part of the spectrum.
+
+    Parameters
+    ----------
+    work : numpy.ndarray
+        2D image with the dispersion along axis 1.
+    base : float
+        Background level.
+
+    Returns
+    -------
+    lineness : float
+        Fraction of the light in narrow features (0 if there is none).
+    cross : numpy.ndarray
+        Cross-dispersion profile (mean along axis 1).
+    spec : numpy.ndarray
+        Spectrum of the lit rows.
+    """
     cross = np.mean(work, axis=1)
     crow = cross - np.median(cross[cross < np.percentile(cross, 30)]) if cross.size > 3 else cross
     lit_rows = crow > 0.3*np.max(crow) if np.max(crow) > 0 else np.zeros(cross.size, bool)
@@ -101,10 +150,24 @@ def _lineness(work, base):
 
 
 def _groups(items, linked):
-    """Connected groups of `items` under the pairwise test `linked(i, j)`."""
+    """Find the connected groups of `items` under a pairwise test.
+
+    Parameters
+    ----------
+    items : list
+        The items (hashable).
+    linked : callable
+        ``linked(i, j)`` returns True if `i` and `j` belong together.
+
+    Returns
+    -------
+    list of list
+        The groups; linked items are in the same group, transitively.
+    """
     parent = {i: i for i in items}
 
     def root(i):
+        """Root of the group of `i` (with path halving)."""
         while parent[i] != i:
             parent[i] = parent[parent[i]]
             i = parent[i]
@@ -120,7 +183,21 @@ def _groups(items, linked):
 
 
 def _corr(a, b, maxlag=10):
-    """Best normalized correlation of two profiles over small shifts."""
+    """Best normalized correlation of two profiles over small shifts.
+
+    Parameters
+    ----------
+    a, b : array_like
+        The profiles (median subtracted; the longer is truncated).
+    maxlag : int, optional
+        Largest shift tried, in pixels.  Default 10.
+
+    Returns
+    -------
+    float
+        The highest correlation coefficient, or -1.0 if none could be
+        computed.
+    """
     a = np.asarray(a, float) - np.median(a)
     b = np.asarray(b, float) - np.median(b)
     n = min(a.size, b.size)
@@ -141,24 +218,38 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
                     log=None, overrides=None):
     """Classify a set of overscan-subtracted frames.
 
+    The frames are judged as a set (see the module docstring).  With a log,
+    every frame's type is logged, with its evidence.
+
     Parameters
     ----------
-    images : list of 2D arrays
-    exptimes : list of float or None
-    header_types : list of str or None
-       Types suggested by the headers (cross-check only).
-    names : list of str
-    rn : float
-       Read noise in ADU (e.g. from the overscan).
+    images : list of array_like
+        The 2D images.
+    exptimes : list of float or None, optional
+        Exposure times (None where unknown).  Default None (all unknown).
+    header_types : list of str or None, optional
+        Types suggested by the headers (cross-check only).  Default None.
+    names : list of str, optional
+        Frame names, for the log and `overrides`.  Default None
+        (``'frame0'``, ``'frame1'``, ...).
+    rn : float, optional
+        Read noise in ADU (e.g. from the overscan).  Default None (estimated
+        from the first 50 columns of each image).
     log : DecisionLog, optional
-    overrides : dict name -> type, optional
+        The log.  Default None.
+    overrides : dict, optional
+        Frame name -> type; replaces the automatic type.  Default None.
 
     Returns
     -------
     types : list of str
+        Type of each frame, one of :data:`TYPES`.
     confidence : list of float
+        Confidence of each type, from 0 to 1.
     features : list of dict
-    axis : 'x' or 'y'
+        Features of each frame, from :func:`frame_features`.
+    axis : {'x', 'y'}
+        The dispersion axis.
     """
     n = len(images)
     names = names or ['frame{:d}'.format(i) for i in range(n)]

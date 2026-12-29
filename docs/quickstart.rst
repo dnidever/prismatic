@@ -29,7 +29,7 @@ The result is a :class:`~prismatic.pipeline.Reduction`:
     :class:`~prismatic.extract.Spectrum` per aperture, with flux, inverse variance,
     mask, sky and wavelength.
 ``R.calibrated``
-    Fibre science frames after the throughput correction and sky subtraction.
+    Fiber science frames after the throughput correction and sky subtraction.
 ``R.log``
     The :class:`~prismatic.pipeline.DecisionLog`.
 
@@ -70,7 +70,7 @@ Use the pieces on their own
     from prismatic.extract import extract
     from prismatic.wavecal import find_lines, solve_blind
 
-    aps = find_apertures(flat)                    # fibres or slits, either axis
+    aps = find_apertures(flat)                    # fibers or slits, either axis
     ex = extract(science, aps, err=err)           # joint linear extraction
     lines = find_lines(arc_spectrum)
     sol = solve_blind(lines['x'], lamp_wavelengths, domain=(0, len(arc_spectrum)))

@@ -129,7 +129,7 @@ def test_coordinate_roundtrip(tilt):
 def test_tilt_moves_iso_wavelength_line():
     cl = Centerline.line(0, 100, 500, 100)
     ap = Aperture(cl, lower=-5, upper=5, tilt=0.2)
-    # a point 5 px above the centre at s=200 lies on the line through x=200+5 tan(0.2)
+    # a point 5 px above the center at s=200 lies on the line through x=200+5 tan(0.2)
     x, y = ap.to_pixel(200.0, 5.0)
     assert float(x) == pytest.approx(200 + 5*np.sin(0.2))
     assert float(y) == pytest.approx(100 + 5*np.cos(0.2))

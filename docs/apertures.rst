@@ -2,18 +2,27 @@ Apertures: the coordinate map
 =============================
 
 Everything in Prismatic is built on an :class:`~prismatic.aperture.Aperture`. An
-aperture maps between detector pixels and spectral coordinates for one fibre,
+aperture maps between detector pixels and spectral coordinates for one fiber,
 slit, slitlet or order:
 
 .. math::
 
    (x, y) \;\leftrightarrow\; (s, u) \;\leftrightarrow\; (\lambda, u)
 
+.. figure:: _static/schematics/schem_extraction.png
+   :width: 100%
+   :alt: Aperture coordinates and the extraction model
+
+   (a) Aperture coordinates for a curved, tilted slit: the centerline (blue)
+   defines :math:`s`, the lines of constant :math:`s` (red) are lines of constant
+   wavelength, and :math:`u` is measured along them. (b) The extraction model for
+   one column crossing three overlapping fibers (see :doc:`extraction`).
+
 Here :math:`s` is the arc length along the trace, :math:`u` is the position
 across it (along the slit for slits), and :math:`\lambda(s)` is the wavelength
 solution.
 
-Centreline
+Centerline
     A :class:`~prismatic.aperture.Centerline`: a cubic B-spline
     :math:`(x(s), y(s))` parameterized by arc length (checked to
     :math:`10^{-5}` px). It can be built from points, from a function, from
@@ -23,10 +32,10 @@ Centreline
     point.
 Tilt
     The lines of constant wavelength make an angle :math:`\theta(s)` with the
-    normal to the centreline. A pixel at :math:`(s, u)` therefore has the
-    wavelength of the centreline at :math:`s + u \tan\theta(s)`.
+    normal to the centerline. A pixel at :math:`(s, u)` therefore has the
+    wavelength of the centerline at :math:`s + u \tan\theta(s)`.
 Edges
-    For slits, the lower and upper edges :math:`u_\pm(s)`. Fibres have no hard
+    For slits, the lower and upper edges :math:`u_\pm(s)`. Fibers have no hard
     edges.
 Profile
     :class:`~prismatic.aperture.GaussianProfile`,

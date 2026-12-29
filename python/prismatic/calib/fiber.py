@@ -1,14 +1,14 @@
-"""Fibre flat-fielding and sky subtraction.
+"""Fiber flat-fielding and sky subtraction.
 
-- **Throughput**: each fibre's flat spectrum, divided by the median flat
-  spectrum of all fibres at the same wavelength (the lamp's shape cancels),
-  and smoothed. Without wavelengths, the comparison is made at the same s.
-- **Sky fibres**: after the throughput correction, the fibres with the
-  least light whose spectra agree with each other. They can also be given.
+- **Throughput**: each fiber's flat spectrum, divided by the median flat
+  spectrum of all fibers at the same wavelength (the lamp's shape cancels),
+  and smoothed.  Without wavelengths, the comparison is made at the same s.
+- **Sky fibers**: after the throughput correction, the fibers with the
+  least light.  They can also be given.
 - **Sky model**: a least-squares cubic B-spline in wavelength, fitted to
-  all sky-fibre samples together. The fibres sample the sky at different
-  sub-pixel phases, so the spline can be finer than one fibre's sampling,
-  as in Kelson (2003). Densities per unit wavelength are fitted, so fibres
+  all sky-fiber samples together.  The fibers sample the sky at different
+  subpixel phases, so the spline can be finer than one fiber's sampling,
+  as in Kelson (2003).  Densities per unit wavelength are fitted, so fibers
   with slightly different dispersions agree.
 """
 
@@ -22,13 +22,47 @@ __all__ = ['fiber_throughput', 'find_sky_fibers', 'sky_model', 'flatfield_and_sk
 
 
 def _density(sp):
-    """Flux per unit s, and its inverse variance."""
+    """Flux per unit s, and its inverse variance.
+
+    Parameters
+    ----------
+    sp : Spectrum
+        An extracted spectrum; samples with ``width <= 0`` give NaN.
+
+    Returns
+    -------
+    density : numpy.ndarray
+        ``flux/width``.
+    ivar : numpy.ndarray
+        Inverse variance of the density, ``ivar*width**2``.
+    """
     w = np.where(sp.width > 0, sp.width, np.nan)
     return sp.flux/w, sp.ivar*w**2
 
 
 def fiber_throughput(flat_spectra, smooth=51):
-    """Relative throughput t_i(s) of each fibre (median 1 over fibres)."""
+    """Relative throughput t_i(s) of each fiber (median 1 over fibers).
+
+    Each fiber's density (per unit wavelength when the spectrum has
+    wavelengths, otherwise per unit s) is divided by the median over all
+    fibers at the same wavelength (or s), gaps are interpolated, and the
+    ratio is median filtered.
+
+    Parameters
+    ----------
+    flat_spectra : sequence of Spectrum
+        The extracted flat, one spectrum per fiber.
+    smooth : int, optional
+        Median filter width in samples (reduced for short spectra).
+        Default 51.
+
+    Returns
+    -------
+    list of numpy.ndarray
+        Throughput of each fiber on its own samples, normalized so the
+        median of the fibers' medians is 1.  All NaN for a fiber with
+        fewer than 10 good samples.
+    """
     dens = []
     waves = []
     for sp in flat_spectra:
@@ -39,7 +73,7 @@ def fiber_throughput(flat_spectra, smooth=51):
             d = d/np.where(dl > 0, dl, np.nan)
         dens.append(d)
         waves.append(sp.wave if sp.wave is not None else sp.s)
-    # common reference: median over fibres at the same wavelength (or s)
+    # common reference: median over fibers at the same wavelength (or s)
     lo = max(np.nanmin(w) for w in waves)
     hi = min(np.nanmax(w) for w in waves)
     out = []
@@ -56,16 +90,36 @@ def fiber_throughput(flat_spectra, smooth=51):
         rr = np.interp(np.arange(r.size), np.nonzero(good)[0], r[good])
         rr = median_filter(rr, min(smooth, max(3, (rr.size//2)*2 - 1)), mode='nearest')
         out.append(rr)
-    # normalize to a median of 1 over fibres
+    # normalize to a median of 1 over fibers
     med = np.nanmedian([np.nanmedian(t) for t in out])
     return [t/med for t in out]
 
 
 def find_sky_fibers(spectra, throughput, frac=1.3, minsky=2):
-    """Indices of fibres that look like sky: the faintest group.
+    """Find the fibers that look like sky: the faintest group.
 
-    A fibre is sky if its throughput-corrected median flux is within `frac`
-    of the faintest fibres' level (the median of the faintest `minsky`).
+    A fiber is sky if its throughput-corrected median flux is within
+    `frac` of the faintest fibers' level (the median of the faintest
+    `minsky`).
+
+    Parameters
+    ----------
+    spectra : sequence of Spectrum
+        The extracted spectra, one per fiber.
+    throughput : sequence of numpy.ndarray
+        Relative throughput of each fiber, from :func:`fiber_throughput`.
+    frac : float, optional
+        Largest level, relative to the faintest fibers', for a sky fiber.
+        Default 1.3.
+    minsky : int, optional
+        Number of faintest fibers that set the base level.  Default 2.
+
+    Returns
+    -------
+    sky : list of int
+        Indices of the sky fibers, faintest first.
+    lev : numpy.ndarray
+        The throughput-corrected median level of every fiber.
     """
     lev = []
     for sp, t in zip(spectra, throughput):
@@ -79,10 +133,30 @@ def find_sky_fibers(spectra, throughput, frac=1.3, minsky=2):
 
 
 def sky_model(spectra, throughput, sky_idx, knot_pix=0.8, ridge=1e-6):
-    """B-spline sky density in wavelength from the sky fibres.
+    """Fit a B-spline sky density in wavelength to the sky fibers.
 
-    Returns a function sky(wave) giving the density per unit wavelength (per
-    unit s if there are no wavelengths).
+    All sky-fiber samples are fitted together by weighted least squares
+    (cubic spline, small ridge damping), then refitted once with samples
+    beyond 5 robust sigma rejected (cosmic rays left in a sky fiber).
+
+    Parameters
+    ----------
+    spectra : sequence of Spectrum
+        The extracted spectra, one per fiber.
+    throughput : sequence of numpy.ndarray
+        Relative throughput of each fiber.
+    sky_idx : sequence of int
+        Indices of the sky fibers.
+    knot_pix : float, optional
+        Knot spacing in units of the median sample spacing.  Default 0.8.
+    ridge : float, optional
+        Ridge (damping) term of the least-squares fit.  Default 1e-6.
+
+    Returns
+    -------
+    scipy.interpolate.BSpline
+        A function ``sky(wave)`` giving the density per unit wavelength (per
+        unit s if there are no wavelengths); NaN outside the fitted range.
     """
     xs, ys, ws = [], [], []
     disp = []
@@ -112,7 +186,7 @@ def sky_model(spectra, throughput, sky_idx, knot_pix=0.8, ridge=1e-6):
     from scipy.sparse.linalg import lsqr
     A = diags(sw) @ B
     c = lsqr(A, y*sw, damp=np.sqrt(ridge))[0]
-    # iterate once with outlier rejection (cosmic rays left in a sky fibre)
+    # iterate once with outlier rejection (cosmic rays left in a sky fiber)
     r = (y - B @ c)*np.sqrt(wt)
     good = np.abs(r) < 5*1.4826*np.median(np.abs(r))
     A = diags(sw*good) @ B
@@ -122,11 +196,34 @@ def sky_model(spectra, throughput, sky_idx, knot_pix=0.8, ridge=1e-6):
 
 
 def flatfield_and_sky(spectra, throughput, sky_idx=None, log=None, name=''):
-    """Throughput-corrected, sky-subtracted copies of fibre spectra.
+    """Make throughput-corrected, sky-subtracted copies of fiber spectra.
 
     Flux in the returned spectra is per sample (like the input) divided by
-    the fibre's relative throughput, minus the sky; `sky` holds the sky that
-    was subtracted (same units).  Returns (spectra, sky_idx).
+    the fiber's relative throughput, minus the sky; ``sky`` holds the sky
+    that was subtracted (same units).  Samples where the sky model is
+    undefined get zero inverse variance.
+
+    Parameters
+    ----------
+    spectra : sequence of Spectrum
+        The extracted spectra, one per fiber.
+    throughput : sequence of numpy.ndarray
+        Relative throughput of each fiber.
+    sky_idx : sequence of int, optional
+        Indices of the sky fibers.  Default None (found with
+        :func:`find_sky_fibers` and logged).
+    log : DecisionLog, optional
+        The log.  Default None.
+    name : str, optional
+        Frame name for the log.  Default ''.
+
+    Returns
+    -------
+    spectra : list of Spectrum
+        The corrected spectra; ``meta`` gains ``throughput`` and
+        ``sky_fiber``.
+    sky_idx : list of int
+        The sky fibers used.
     """
     if sky_idx is None:
         sky_idx, lev = find_sky_fibers(spectra, throughput)

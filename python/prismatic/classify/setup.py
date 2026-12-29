@@ -14,7 +14,39 @@ __all__ = ['group_setups']
 
 
 def group_setups(types, feats, shapes, threshold=0.8, log=None, names=None):
-    """Returns a list of setups, each a dict of type -> list of frame indices."""
+    """Group frames into instrument setups from their pixels.
+
+    Frames are first split by shape.  Within a shape, flats join the first
+    group whose first flat's cross-dispersion profile correlates with
+    theirs above `threshold` (lags up to 5 pixels), or start a new group.
+    Each arc, science and standard frame then joins the flat group with
+    the best correlation to any of its flats.  Biases and darks of that
+    shape are put in every group.
+
+    Parameters
+    ----------
+    types : sequence of str
+        Frame type of each frame.
+    feats : sequence of dict
+        Features of each frame, from
+        :func:`~prismatic.classify.frame_features`; the ``'cross'``
+        profile is used.
+    shapes : sequence of tuple
+        Image shape of each frame.
+    threshold : float, optional
+        Correlation above which two flats share a setup.  Default 0.8.
+    log : DecisionLog, optional
+        If given, one ``'setup'`` entry is added per setup.  Default None.
+    names : sequence of str, optional
+        Frame names for the log.  Default None (the frame indices).
+
+    Returns
+    -------
+    list of dict
+        One dict per setup, with ``'shape'`` (tuple) and, for each of
+        ``'flat'``, ``'arc'``, ``'science'``, ``'standard'``, ``'bias'`` and
+        ``'dark'``, a list of frame indices.
+    """
     n = len(types)
     names = names or [str(i) for i in range(n)]
     setups = []

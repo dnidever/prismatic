@@ -1,4 +1,13 @@
 #!/usr/env python
+"""
+Fast (numba) estimators of Gaussian parameters for 1D peak profiles.
+
+The main entry point is `gpars`, which estimates the height, center,
+sigma and constant offset of many spatial trace profiles.  The other
+functions are the building blocks: center estimates (peak, bisector,
+cross-correlation), sigma estimates (moments, half flux, area,
+derivative, chi-square search) and amplitude/offset estimates.
+"""
 
 # Imports
 import numpy as np
@@ -9,7 +18,24 @@ from dlnpyutils import utils as dln,robust
 
 @njit
 def quadratic_coefficients(x,y):
-    """ Calculate the quadratic coefficients from the three points."""
+    """
+    Calculate the least-squares quadratic coefficients for a set of points.
+
+    Fits ``y = a*x**2 + b*x + c``.  The constant term is the median of
+    ``y - (a*x**2 + b*x)``.
+
+    Parameters
+    ----------
+    x : numpy.ndarray
+       X-values (at least three points).
+    y : numpy.ndarray
+       Y-values.
+
+    Returns
+    -------
+    coef : list
+       ``[a, b, c]``.  All NaN if the system is degenerate.
+    """
     #https://www.azdhs.gov/documents/preparedness/state-laboratory/lab-licensure-certification/technical-resources/
     #    calibration-training/12-quadratic-least-squares-regression-calib.pdf
     #quadratic regression statistical equation
@@ -33,7 +59,26 @@ def quadratic_coefficients(x,y):
 
 @njit    
 def quadratic_bisector(x,y):
-    """ Calculate the axis of symmetric or bisector of parabola"""
+    """
+    Calculate the axis of symmetry (bisector) of a least-squares parabola.
+
+    Fits ``y = a*x**2 + b*x + c`` and returns the position of the vertex,
+    ``-b/(2*a)``.
+
+    Parameters
+    ----------
+    x : numpy.ndarray
+       X-values.
+    y : numpy.ndarray
+       Y-values.
+
+    Returns
+    -------
+    xvertex : float
+       X-position of the parabola vertex.  If there are fewer than three
+       points, the x-value of the maximum `y` is returned instead.  NaN if
+       the fit is degenerate or ``a == 0``.
+    """
     # https://www.azdhs.gov/documents/preparedness/state-laboratory/lab-licensure-certification/technical-resources/
     #    calibration-training/12-quadratic-least-squares-regression-calib.pdf
     # quadratic regression statistical equation
@@ -62,6 +107,17 @@ def quadratic_bisector(x,y):
 def unique(x):
     """
     Return the index of the unique values.
+
+    Parameters
+    ----------
+    x : numpy.ndarray
+       Input values.
+
+    Returns
+    -------
+    ind : numpy.ndarray
+       Indices of the first element of each run of equal values in the
+       *sorted* array ``x[np.argsort(x)]`` (not indices into `x` itself).
     """
     ind = np.array([0])
     if len(x)>1:
@@ -75,7 +131,22 @@ def unique(x):
 @njit
 def gvals(ycen,ysigma,y):
     """
-    Calculate Gaussians in list.
+    Calculate unit-area Gaussians for a list of centers and sigmas.
+
+    Parameters
+    ----------
+    ycen : numpy.ndarray
+       Gaussian centers, one per column.
+    ysigma : numpy.ndarray
+       Gaussian sigmas (same length as `ycen`).
+    y : numpy.ndarray
+       Positions at which to evaluate the Gaussians.
+
+    Returns
+    -------
+    model : numpy.ndarray
+       Array of shape ``[len(y), len(ycen)]``; column ``i`` is the
+       unit-area Gaussian with center ``ycen[i]`` and sigma ``ysigma[i]``.
     """
     nx = len(ycen)
     ny = len(y)
@@ -91,23 +162,25 @@ def gvals(ycen,ysigma,y):
 @njit
 def gradient(f):
     """
-    Determine the gradient of an array.
+    Determine the gradient of a 1D array.
+
+    Uses second-order central differences in the interior and
+    second-order one-sided differences at the ends, assuming unit spacing
+    (the same as ``numpy.gradient``).
 
     Parameters
     ----------
-    f : numpy array
-      The array to find the gradient of.
+    f : numpy.ndarray
+       The 1D array to find the gradient of (at least three elements).
 
     Returns
     -------
-    grad : numpy array
-       The gradient of x.
+    grad : numpy.ndarray
+       The gradient of `f`.
 
-    Example
-    -------
-
-    grad = gradient(f)
-
+    Examples
+    --------
+    >>> grad = gradient(f)
     """
 
     out = np.zeros(len(f),float)
@@ -151,7 +224,22 @@ def gradient(f):
 
 @njit
 def polyval(coef,x):
-    """ Evaluation polynomial. """
+    """
+    Evaluate a polynomial.
+
+    Parameters
+    ----------
+    coef : numpy.ndarray
+       Polynomial coefficients, highest order first (as for
+       ``numpy.polyval``).
+    x : numpy.ndarray
+       Values at which to evaluate the polynomial.
+
+    Returns
+    -------
+    y : numpy.ndarray
+       The polynomial values.
+    """
     nc = len(coef)
     y = np.zeros(len(x),float)
     for i in range(nc):
@@ -161,7 +249,21 @@ def polyval(coef,x):
 
 @njit
 def gaussian(x,coef):
-    """ Evaluate gaussian."""
+    """
+    Evaluate a 1D Gaussian, with an optional constant offset.
+
+    Parameters
+    ----------
+    x : numpy.ndarray
+       Values at which to evaluate the Gaussian.
+    coef : numpy.ndarray
+       ``[height, center, sigma]`` or ``[height, center, sigma, offset]``.
+
+    Returns
+    -------
+    y : numpy.ndarray
+       The Gaussian values.
+    """
     y = coef[0]*np.exp(-0.5*(x-coef[1])**2/coef[2]**2)
     if len(coef)==4:
         y += coef[3]
@@ -170,7 +272,20 @@ def gaussian(x,coef):
 @njit
 def bestscale(x,y):
     """
-    Find the best scaling between x to y.
+    Find the least-squares scale factor between `x` and `y`.
+
+    Parameters
+    ----------
+    x : numpy.ndarray
+       The array to scale.
+    y : numpy.ndarray
+       The target array.
+
+    Returns
+    -------
+    scale : float
+       ``sum(x*y)/sum(x**2)``, the scale that minimizes
+       ``sum((y - scale*x)**2)``.
     """
     scale = np.sum(x*y)/np.sum(x**2)
     return scale
@@ -178,7 +293,21 @@ def bestscale(x,y):
 @njit
 def linregression(x,y):
     """
-    Linear regression
+    Simple (unweighted) linear regression.
+
+    Parameters
+    ----------
+    x : numpy.ndarray
+       Independent variable.
+    y : numpy.ndarray
+       Dependent variable.
+
+    Returns
+    -------
+    slope : float
+       Best-fit slope.
+    yoff : float
+       Best-fit intercept.
     """
     # https://en.wikipedia.org/wiki/Simple_linear_regression
     mnx = np.mean(x)
@@ -190,16 +319,18 @@ def linregression(x,y):
 @njit
 def peakboundary(y,cen):
     """
-    Find the boundary of the peak.
-    Can be where the values start to increase again, or
-    hit the edge of the array
+    Find the boundary of a peak.
+
+    Starting at the peak, the code walks outward on each side until the
+    values are below half of the peak value and start to increase again,
+    or until it hits the edge of the array.
 
     Parameters
     ----------
-    y : numpy array
-       Numpy array of the peak flux array.
-    cen : float
-       Estimate of the peak center.
+    y : numpy.ndarray
+       The peak flux array.
+    cen : int
+       Index of the peak center.
 
     Returns
     -------
@@ -208,11 +339,9 @@ def peakboundary(y,cen):
     high : int
        Index of the upper edge of the peak.
 
-    Example
-    -------
-
-    low,high = peakboundary(y,cen)
-
+    Examples
+    --------
+    >>> low, high = peakboundary(y, cen)
     """
 
     n = len(y)
@@ -270,24 +399,25 @@ def peakboundary(y,cen):
 @njit
 def gparscenpeak(y):
     """
-    Estimate central position using the maximum point and
-    the neighboring values.
+    Estimate the central position using the maximum point and its neighbors.
+
+    A parabola is fit to the maximum pixel and its two neighbors.  If the
+    fit fails or the vertex falls outside these pixels, the index of the
+    maximum is used.
 
     Parameters
     ----------
-    y : numpy array
-       Numpy array of flux values.
+    y : numpy.ndarray
+       Flux values.
 
     Returns
     -------
     center : float
-       Center value.
+       Center position, in pixel index units.
 
-    Example
-    -------
-    
-    cen = gparscenpeak(y)
-
+    Examples
+    --------
+    >>> cen = gparscenpeak(y)
     """
 
     n = len(y)
@@ -309,25 +439,27 @@ def gparsmoments(x,y):
 
     Parameters
     ----------
-    x : numpy array
-       Numpy array of x-values.
-    y : numpy array
-       Numpy array of flux values.
+    x : numpy.ndarray
+       X-values (uniformly spaced).
+    y : numpy.ndarray
+       Flux values.
 
     Returns
     -------
     amp : float
-       Gaussian amplitude.
+       Gaussian amplitude (height), from the area and sigma.
     center : float
-       Gaussian center.
+       Gaussian center (first moment).
     sigma : float
-       Gaussian sigma.
+       Gaussian sigma (square root of the second central moment).
 
-    Example
-    -------
-    
-    amp,center,sigma = gparsmoments(x,y)
+    Notes
+    -----
+    A large constant offset biases all three values.
 
+    Examples
+    --------
+    >>> amp, center, sigma = gparsmoments(x, y)
     """
 
     # If there is a large constant offset, then all the values will be off
@@ -344,14 +476,19 @@ def gparsmoments(x,y):
 @njit
 def gparsamppoly(usq,y):
     """
-    Estimate Gaussian amplitude and offset using polynomial estimate.
+    Estimate Gaussian amplitude and offset using a polynomial approximation.
+
+    The unit Gaussian is approximated by a 4th order polynomial in `usq`,
+    and the amplitude and offset are found by linear regression of `y` on
+    that polynomial.
 
     Parameters
     ----------
-    usq : numpy array
-       Numpy array of the square of the shifted and scaled x-values, usq=((x-cen)/sigma)^2.
-    y : numpy array
-       Numpy array of flux values.
+    usq : numpy.ndarray
+       Square of the shifted and sigma-scaled x-values,
+       ``usq = ((x - cen)/sigma)**2``.
+    y : numpy.ndarray
+       Flux values.
 
     Returns
     -------
@@ -360,11 +497,9 @@ def gparsamppoly(usq,y):
     offset : float
        The constant offset.
 
-    Example
-    -------
-    
-    amp,offset = gparsamppoly(usq,y)
-
+    Examples
+    --------
+    >>> amp, offset = gparsamppoly(usq, y)
     """
     mny = np.mean(y)
     
@@ -391,6 +526,27 @@ def gparsamppoly(usq,y):
 
 @njit
 def gparssigmasearch_solve(u,y,sigma):
+    """
+    Find the best amplitude and offset for a fixed sigma, and the chi-square.
+
+    Parameters
+    ----------
+    u : numpy.ndarray
+       Shifted x-values, ``u = |x - cen|`` (not scaled by sigma).
+    y : numpy.ndarray
+       Flux values.
+    sigma : float
+       The Gaussian sigma to use.
+
+    Returns
+    -------
+    amp : float
+       Best-fit Gaussian amplitude.
+    off : float
+       Best-fit constant offset.
+    chisq : float
+       Sum of the squared residuals (unweighted).
+    """
     # Scale y to get Amp and offset
     yf = gaussian(u,np.array([1.0,0.0,sigma]))
     # solve for Amp and offset
@@ -402,16 +558,19 @@ def gparssigmasearch_solve(u,y,sigma):
 
 @njit
 def gparssigmasearch(u,y,sigma0):
-    """ 
-    Search a region of sigma finding the best chiqsq value.
+    """
+    Search a range of sigma values for the best chi-square.
+
+    Steps sigma down (factors of 0.75) and up (factors of 1.25) from
+    `sigma0` until the chi-square stops decreasing, then refines the best
+    value with a parabola through the minimum and its neighbors.
 
     Parameters
     ----------
-    u : numpy array
-       Numpy array of the shifted x-values, u=|x-cen|.
-         NOT scaled by sigma.
-    y : numpy array
-       Numpy array of flux values.
+    u : numpy.ndarray
+       Shifted x-values, ``u = |x - cen|``.  NOT scaled by sigma.
+    y : numpy.ndarray
+       Flux values.
     sigma0 : float
        Initial sigma estimate.
 
@@ -424,13 +583,11 @@ def gparssigmasearch(u,y,sigma0):
     offset : float
        The constant offset.
     chisq : float
-       The best chisq value.
+       The best chi-square value.
 
-    Example
-    -------
-    
-    amp,sigma,offset,chisq = gparssigmasearch(u,y,3.0)
-
+    Examples
+    --------
+    >>> amp, sigma, offset, chisq = gparssigmasearch(u, y, 3.0)
     """
                   
     # Pretty fast and robust
@@ -513,15 +670,20 @@ def gparssigmasearch(u,y,sigma0):
 
 @njit
 def gparssearch(x,y,cen0):
-    """ 
-    Search a region of center and sigma finding the best chiqsq value.
+    """
+    Search a range of centers (and sigmas) for the best chi-square.
+
+    Steps the center down and up from `cen0` in steps of 0.1 pixel until
+    the chi-square stops decreasing, running `gparssigmasearch` at each
+    center.  The best center is refined with a parabola through the
+    minimum and its neighbors.
 
     Parameters
     ----------
-    x : numpy array
-       Numpy array of the shifted x-values.
-    y : numpy array
-       Numpy array of flux values.
+    x : numpy.ndarray
+       X-values (uniformly spaced).
+    y : numpy.ndarray
+       Flux values.
     cen0 : float
        Initial estimate for center.
 
@@ -536,13 +698,11 @@ def gparssearch(x,y,cen0):
     offset : float
        The constant offset.
     chisq : float
-       The best chisq value.
+       The best chi-square value.
 
-    Example
-    -------
-    
-    amp,center,sigma,offset,chisq = gparssearch(x,y,5.0)
-
+    Examples
+    --------
+    >>> amp, center, sigma, offset, chisq = gparssearch(x, y, 5.0)
     """
 
     dx = x[1]-x[0]
@@ -634,27 +794,30 @@ def gparssearch(x,y,cen0):
 @njit
 def gparscenbisector(x,y,cen):
     """
-    Use the symmetry of the curve to find the center
+    Use the symmetry of the curve to find the center.
+
+    For each pixel on one side of the peak, the position at the same flux
+    level on the other side is found by interpolation.  The new center is
+    the mean of the midpoints of these pairs.
 
     Parameters
     ----------
-    x : numpy array
-       Numpy array of x-values.
-    y : numpy array
-       Numpy array of flux values.
+    x : numpy.ndarray
+       X-values.
+    y : numpy.ndarray
+       Flux values.
     cen : float
-       Initial guess of Gaussian center
+       Initial guess of the Gaussian center.  It is compared with the
+       array index to split the left and right sides.
 
     Returns
     -------
-    cen: float
-       Improved estimate of center
+    cen : float
+       Improved estimate of the center.
 
-    Example
-    -------
-    
-    cen = gparscenbisector(x,y,cen)
-
+    Examples
+    --------
+    >>> cen = gparscenbisector(x, y, cen)
     """
 
     n = len(y)
@@ -700,12 +863,15 @@ def gparssigmaderiv(x,y,cen):
     """
     Use the first derivative to estimate sigma.
 
+    For a Gaussian, ``(dy/dx)/y = -(x - cen)/sigma**2``, so sigma follows
+    from the slope of a linear fit of ``(dy/dx)/y`` against ``x - cen``.
+
     Parameters
     ----------
-    x : numpy array
-       Numpy array of the x-values.
-    y : numpy array
-       Numpy array of flux values.
+    x : numpy.ndarray
+       X-values (uniformly spaced).
+    y : numpy.ndarray
+       Flux values.
     cen : float
        The Gaussian center.
 
@@ -714,11 +880,13 @@ def gparssigmaderiv(x,y,cen):
     sigma : float
        The Gaussian sigma value.
 
-    Example
-    -------
-    
-    sigma = gparssigmaderiv(x,y,cen)
+    Notes
+    -----
+    Assumes no constant offset.
 
+    Examples
+    --------
+    >>> sigma = gparssigmaderiv(x, y, cen)
     """
 
     # can use derivative to get sigma, but need to know the offset
@@ -736,13 +904,17 @@ def gparspolyiter(u,y):
     """
     Iterate back and forth between scaling in u and scaling in y.
 
+    Alternates between solving for amplitude and offset with sigma fixed,
+    and solving for sigma from a "standard curve" with amplitude and offset
+    fixed, until the changes are below 1% (or after 11 iterations).  The
+    code comments mark this method as not good.
+
     Parameters
     ----------
-    u : numpy array
-       Numpy array of the shifted x-values, u=|x-cen|.
-         NOT scaled by sigma.
-    y : numpy array
-       Numpy array of flux values.
+    u : numpy.ndarray
+       Shifted x-values, ``u = |x - cen|``.  NOT scaled by sigma.
+    y : numpy.ndarray
+       Flux values.
 
     Returns
     -------
@@ -753,11 +925,9 @@ def gparspolyiter(u,y):
     offset : float
        The constant offset.
 
-    Example
-    -------
-    
-    amp,sigma,offset = gparspolyiter(u,y)
-
+    Examples
+    --------
+    >>> amp, sigma, offset = gparspolyiter(u, y)
     """
 
     # NOT GOOD
@@ -832,30 +1002,31 @@ def gparspolyiter(u,y):
 #@njit
 def gparspoly(u,y):
     """
-    Estimate Gaussian amplitude and offset using polynomial estimate.
+    Estimate Gaussian amplitude and offset using a polynomial approximation.
+
+    Fits a 4th order polynomial in ``u**2`` and derives an estimate of sigma
+    from the ratio of the first two terms, but that sigma is not used or
+    returned (the code notes that no full solution was found).  The
+    amplitude and offset are then computed as in `gparsamppoly` with
+    ``usq = u**2``, i.e. assuming sigma = 1.
 
     Parameters
     ----------
-    u : numpy array
-       Numpy array of the shifted x-values, u=(x-cen).
-         NOT scaled by sigma.
-    y : numpy array
-       Numpy array of flux values.
+    u : numpy.ndarray
+       Shifted x-values, ``u = x - cen``.  NOT scaled by sigma.
+    y : numpy.ndarray
+       Flux values.
 
     Returns
     -------
     amp : float
        The Gaussian amplitude value.
-    sigma : float
-       The Gaussian sigma value.
     offset : float
        The constant offset.
 
-    Example
-    -------
-    
-    amp,offset = gparspoly(u,y)
-
+    Examples
+    --------
+    >>> amp, offset = gparspoly(u, y)
     """
     n = len(y)
     mny = np.mean(y)
@@ -928,14 +1099,17 @@ def gparspoly(u,y):
 @njit
 def gparslog(x,y):
     """
-    Estimate Gaussian parameters by taking natural log of the Y-values.
+    Estimate Gaussian parameters by taking the natural log of the y-values.
+
+    Fits a quadratic to ``ln(y)`` and converts the coefficients to height,
+    center and sigma.
 
     Parameters
     ----------
-    x : numpy array
-       Numpy array of x-values.
-    y : numpy array
-       Numpy array of flux values.
+    x : numpy.ndarray
+       X-values.
+    y : numpy.ndarray
+       Flux values (must be positive).
 
     Returns
     -------
@@ -946,11 +1120,14 @@ def gparslog(x,y):
     sigma : float
        Gaussian sigma.
 
-    Example
-    -------
-    
-    amp,center,sigma = gparslog(x,y)
+    Notes
+    -----
+    Assumes there is NO constant offset.  If there is one, the amplitude
+    and sigma will be off.
 
+    Examples
+    --------
+    >>> amp, center, sigma = gparslog(x, y)
     """
 
     # This assumes there is NO constant offset
@@ -977,27 +1154,30 @@ def gparslog(x,y):
 @njit
 def gparssigmahalfflux(u,y):
     """
-    Estimate Gaussian sigma by finding the x-position where the flux has reached
-    half of the maximum.
+    Estimate Gaussian sigma from the position where the flux reaches half maximum.
+
+    The half-maximum position is found by linear interpolation, and
+    ``sigma = FWHM/2.35``.
 
     Parameters
     ----------
-    u : numpy array
-       Numpy array of scaled x-values, u=|x-cen|.
-    y : numpy array
-       Numpy array of flux values.
+    u : numpy.ndarray
+       Shifted x-values, ``u = |x - cen|``.
+    y : numpy.ndarray
+       Flux values.
 
     Returns
     -------
     sigma : float
        Gaussian sigma.
 
-    Example
-    -------
-    
-    sigma = gparssigmahalfflux(u,y)
+    Notes
+    -----
+    Assumes there is no constant offset.
 
-
+    Examples
+    --------
+    >>> sigma = gparssigmahalfflux(u, y)
     """
     # This assumes there is no constant offset
     n = len(u)
@@ -1024,27 +1204,30 @@ def gparssigmahalfflux(u,y):
 @njit
 def gparssigmaarea(x,y,amp):
     """
-    Estimate Gaussian sigma using the area and estimate of amplitude.
+    Estimate Gaussian sigma using the area and an estimate of the amplitude.
 
     Parameters
     ----------
-    x : numpy array
-       Numpy array of x-values.
-    y : numpy array
-       Numpy array of flux values.
+    x : numpy.ndarray
+       X-values (uniformly spaced).
+    y : numpy.ndarray
+       Flux values.
     amp : float
-       Estimate of Gaussian amplitude.
+       Estimate of the Gaussian amplitude.
 
     Returns
     -------
     sigma : float
-       Gaussian sigma.
+       Gaussian sigma, ``area/(amp*sqrt(2*pi))``.
 
-    Example
-    -------
-    
-    sigma = gparssigmaarea(x,y,amp)
+    Notes
+    -----
+    Assumes there is no constant offset and that the profile covers the
+    full Gaussian out to +/-3 sigma.
 
+    Examples
+    --------
+    >>> sigma = gparssigmaarea(x, y, amp)
     """
     # This assumes that there is no constant offset
     # and that we have the full Gaussian out to +/-3 sigma
@@ -1056,30 +1239,29 @@ def gparssigmaarea(x,y,amp):
 @njit
 def gparssigmascale(usq,yscl):
     """
-    Estimate Gaussian sigma by scaling u/y.
+    Estimate Gaussian sigma by scaling u to a standard curve.
+
+    A polynomial gives the ``u**2`` of a unit Gaussian for each scaled
+    y-value.  Sigma is the square root of the least-squares scale between
+    that standard curve and the measured `usq`.  Only points with
+    ``yscl > 0.15`` are used.
 
     Parameters
     ----------
-    usq : numpy array
-       Numpy array of the square of the shifted x-values, u=(x-cen).
-         This u is NOT scaled by sigma.
-    yscl : numpy array
-       Numpy array of scaled Y-values, yscl=(y-offset)/amp
+    usq : numpy.ndarray
+       Square of the shifted x-values, ``u = x - cen``.  This u is NOT
+       scaled by sigma.
+    yscl : numpy.ndarray
+       Scaled y-values, ``yscl = (y - offset)/amp``.
 
     Returns
     -------
-    amp : float
-       Gaussian amplitude.
-    center : float
-       Gaussian center.
     sigma : float
        Gaussian sigma.
 
-    Example
-    -------
-    
-    amp,center,sigma = gparssigmascale(usq,yscl)
-
+    Examples
+    --------
+    >>> sigma = gparssigmascale(usq, yscl)
     """
 
     # Get improved sigma estimate
@@ -1101,28 +1283,33 @@ def gparssigmascale(usq,yscl):
 @njit
 def gparsampdiffs(u,y):
     """
-    Estimate Gaussian amplitude and offset using the known flux differences
-    of pixels near the peak.
+    Estimate Gaussian amplitude and offset from flux differences.
+
+    Uses the differences between all pairs of pixels (so the offset drops
+    out) compared with the same differences for a unit Gaussian to get the
+    amplitude.  The offset is then the mean of ``y - amp*gaussian``.
 
     Parameters
     ----------
-    u : numpy array
-       Numpy array of the shifted and sigma-scaled x-values, u=|(x-cen)/sigma|.
-    y : numpy array
-       Numpy array of the Y-values.
+    u : numpy.ndarray
+       Shifted and sigma-scaled x-values, ``u = |(x - cen)/sigma|``.
+    y : numpy.ndarray
+       Flux values.
 
     Returns
     -------
     amp : float
        Gaussian amplitude.
     offset : float
-       Constant offset
+       Constant offset.
 
-    Example
-    -------
-    
-    amp,offset = gparsampdiffs(u,y)
+    Notes
+    -----
+    Quite robust, as long as the sigma estimate is decent.
 
+    Examples
+    --------
+    >>> amp, offset = gparsampdiffs(u, y)
     """
 
     # This method is quite robust, as long as you have a decent sigma estimate
@@ -1143,30 +1330,32 @@ def gparsampdiffs(u,y):
 @njit
 def gaussxccenter(x,y,coef):
     """
-    Perform cross-correlation with Gaussian to estimate improved center.
-    A maximum lag of +/-3 pixels is used.  This is then refined with
+    Cross-correlate with a Gaussian to estimate an improved center.
+
+    A maximum lag of +/-3 pixels is used first.  This is then refined with
     a second cross-correlation with a maximum lag of +/-0.3 pixels in 0.1
-    pixel steps.
+    pixel steps.  The peak of each cross-correlation is found with a
+    parabola fit.
 
     Parameters
     ----------
-    x : numpy array
-       Numpy array of x-values.
-    y : numpy array
-       Numpy array of flux values.
-    coef : numpy array
-       Numpy array of Gaussian parameters, [amp,center,sigma].
+    x : numpy.ndarray
+       X-values (uniformly spaced).
+    y : numpy.ndarray
+       Flux values.
+    coef : numpy.ndarray
+       Gaussian parameters, ``[amp, center, sigma]`` or
+       ``[amp, center, sigma, offset]``.  If the offset is given, it is
+       subtracted from `y` first.
 
     Returns
     -------
     center : float
        Cross-correlation center.
 
-    Example
-    -------
-    
-    center = gaussxccenter(x,y,coef)
-
+    Examples
+    --------
+    >>> center = gaussxccenter(x, y, coef)
     """
     maxlag = 3
     # It's better to subtract off a constant term
@@ -1179,7 +1368,7 @@ def gaussxccenter(x,y,coef):
     nlag1 = maxlag*2+1
     nx = len(x)
     lag1 = np.arange(nlag1)-maxlag
-    # Extend x by +/-maxlog on the two sides
+    # Extend x by +/-maxlag on the two sides
     xext = np.concatenate((-np.arange(maxlag,0,-1)*dx+x[0],x))
     xext = np.append(xext,np.arange(1,maxlag+1)*dx+x[-1])
     model = coef[0]*np.exp(-0.5*(xext-coef[1])**2/coef[2]**2)
@@ -1208,27 +1397,28 @@ def gparsmodelscale(x,y,coef):
     """
     Estimate Gaussian amplitude and offset by scaling a model.
 
+    Linear regression of `y` against the Gaussian model ``gaussian(x, coef)``.
+
     Parameters
     ----------
-    x : numpy array
-       Numpy array of x-values.
-    y : numpy array
-       Numpy array of flux values.
-    coef : numpy array
-       Numpy array of Gaussian parameters [height,center,sigma].
+    x : numpy.ndarray
+       X-values.
+    y : numpy.ndarray
+       Flux values.
+    coef : numpy.ndarray
+       Gaussian parameters ``[height, center, sigma]``.
 
     Returns
     -------
     amp : float
-       The Gaussian amplitude value.
+       The scale factor applied to the model (amplitude relative to
+       ``coef[0]``).
     offset : float
        The constant offset.
 
-    Example
-    -------
-    
-    amp,offset = gparsmodelscale(x,y,coef)
-
+    Examples
+    --------
+    >>> amp, offset = gparsmodelscale(x, y, coef)
     """
     n = len(x)
     model = gaussian(x,coef)
@@ -1243,26 +1433,34 @@ def gparsmodelscale(x,y,coef):
 @njit
 def gpars1(x,y):
     """
-    Simple Gaussian fit using 8th order polynomial estimate.
+    Estimate the Gaussian parameters of a single profile.
+
+    Steps: center from the peak pixel (`gparscenpeak`), peak range from
+    `peakboundary`, improved center from the bisector, initial sigma from
+    the second moment, then a center/sigma chi-square search
+    (`gparssearch`) on pixels within 3 sigma.  This is compared with a
+    log-fit solution with no offset (`gparslog`), and with a log-fit sigma
+    plus fitted offset; the solution with the lowest chi-square is kept.
 
     Parameters
     ----------
-    x : numpy array
-       Numpy array of x-values.
-    y : numpy array
-       Numpy array of flux values.
+    x : numpy.ndarray
+       X-values (pixel positions).
+    y : numpy.ndarray
+       Flux values.
 
     Returns
     -------
-    pars : numpy array
-       Gaussian parameters [height, center, sigma].  If multiple
-       profiles are input, then the output dimensions are [Nprofiles,3].
+    coef : numpy.ndarray
+       Gaussian parameters ``[height, center, sigma, offset]``.
 
-    Example
-    -------
-    
-    pars = gpars1(x,y)
+    Notes
+    -----
+    Takes about 145 microseconds for 10 points.
 
+    Examples
+    --------
+    >>> coef = gpars1(x, y)
     """
 
     # This takes about 145 microseconds for 10 points
@@ -1344,28 +1542,29 @@ def gpars1(x,y):
 @njit
 def gpars(xprofiles,yprofiles,npixprofiles):
     """
-    Simple Gaussian fit to central pixel values.
+    Estimate Gaussian parameters for many profiles.
+
+    Runs `gpars1` on each profile.
 
     Parameters
     ----------
-    xprofiles : numpy array
-       Numpy array of x-values.
-    yprofiles : numpy array
-       Numpy array of flux values.  Can be a single or
-       mulitple profiles.  If mulitple profiles, the dimensions
-       should be [Nprofiles,5].
+    xprofiles : numpy.ndarray
+       X-values of the profiles, shape ``[Nprofiles, Nmax]``.
+    yprofiles : numpy.ndarray
+       Flux values of the profiles, shape ``[Nprofiles, Nmax]``.
+    npixprofiles : numpy.ndarray
+       Number of valid pixels in each profile; only the first
+       ``npixprofiles[i]`` values of row ``i`` are used.
 
     Returns
     -------
-    pars : numpy array
-       Gaussian parameters [height, center, sigma].  If multiple
-       profiles are input, then the output dimensions are [Nprofiles,3].
+    pars : numpy.ndarray
+       Gaussian parameters ``[height, center, sigma, offset]`` for each
+       profile, shape ``[Nprofiles, 4]``.
 
-    Example
-    -------
-    
-    pars = gpars(x,y)
-
+    Examples
+    --------
+    >>> pars = gpars(xprofiles, yprofiles, npixprofiles)
     """
     
     #if y.ndim==1:

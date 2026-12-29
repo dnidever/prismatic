@@ -12,7 +12,7 @@ Point it at a directory of raw frames.
 - It finds the overscan, sorts the frames into bias, dark, flat, arc,
   science and standard from the pixels (headers are only a cross-check),
   and measures read noise and gain.
-- It traces fibres or slits in the flats and measures slit tilts.
+- It traces fibers or slits in the flats and measures slit tilts.
 - It solves the wavelengths blind from a lamp line list
   ("astrometry.net for arcs"), and extracts the spectra.
 
@@ -49,7 +49,7 @@ or from Python::
     R.write('products/')        # decision log, apertures, spectra
 
 The pieces can be used on their own. ``prismatic.tracing.find_apertures(flat)``
-finds fibres or slits. ``prismatic.extract.extract(image, apertures)`` runs
+finds fibers or slits. ``prismatic.extract.extract(image, apertures)`` runs
 boxcar, optimal or joint (overlapping-trace) extraction with sky.
 ``prismatic.wavecal.solve_blind(lines, linelist)`` solves the wavelengths with
 no prior. ``prismatic.wavecal.measure_tilt(arc, slit)`` measures slit tilts.

@@ -30,33 +30,53 @@ def measure_tilt(image, aperture, err=None, ivar=None, strip=3.0, nsigma=10.0,
 
     Parameters
     ----------
-    image : 2D array
-       Arc frame (sky/background need not be removed).
+    image : 2D array_like
+        Arc frame (sky/background need not be removed).
     aperture : Aperture
-       The slit (needs a width: lower/upper edges or a profile extent).
-    err, ivar : 2D arrays, optional
-       Per-pixel errors (default: Poisson-like from the image).
-    strip : float
-       Strip width in u (pixels).
-    nsigma : float
-       Detection threshold of lines in the central strip.
-    deg : int
-       Polynomial degree of the slope m(s).
-    maxlines : int
-       Number of the brightest lines to use.
-    edge : float
-       Distance kept from the slit edges (pixels).
-    search : float
-       Half-width (in s) of the search for a line in the next strip.
+        The slit (needs a width: lower/upper edges or a profile extent).
+    err : 2D array_like, optional
+        Per-pixel errors, used only if `ivar` is not given.  Default is
+        Poisson-like, ``sqrt(max(image, 0) + 1)``.
+    ivar : 2D array_like, optional
+        Per-pixel inverse variances.  Takes precedence over `err`.
+    strip : float, optional
+        Strip width in u (pixels).  Default is 3.0.
+    nsigma : float, optional
+        Detection threshold of lines in the central strip.  Default is 10.0.
+    deg : int, optional
+        Polynomial degree of the slope m(s).  Default is 2.
+    maxlines : int, optional
+        Number of the brightest lines to use.  Default is 60.
+    edge : float, optional
+        Distance kept from the slit edges (pixels).  Default is 1.0.
+    search : float, optional
+        Half-width (in s) of the search for a line in the next strip.
+        Default is 2.0.
+    min_strips : int, optional
+        Minimum number of strips a line must be found in to be used.
+        Default is 3.
+    clip : float, optional
+        Outlier rejection threshold, in robust sigma, for both the per-line
+        fits and the fit of m(s).  Default is 3.0.
 
     Returns
     -------
     result : dict
-       'tilt'      SmoothFunction theta(s) (radians), to use as Aperture.tilt
-       'aperture'  copy of the aperture with the new tilt
-       'lines'     per-line s0, slope, slope_err, nstrips
-       'slope'     SmoothFunction m(s) = ds/du in the input aperture's coordinates
-       'rms'       rms of the line positions about their fits (in s)
+        ``'tilt'``: SmoothFunction theta(s) (radians), to use as
+        ``Aperture.tilt``.
+        ``'aperture'``: copy of the aperture with the new tilt.
+        ``'lines'``: Table of per-line ``s0``, ``slope``, ``slope_err``,
+        ``nstrips``, ``rms`` and ``used`` (kept in the m(s) fit).
+        ``'slope'``: SmoothFunction m(s) = ds/du in the input aperture's
+        coordinates.
+        ``'rms'``: rms of the line positions about their fits (in s).
+        ``'strips'``: u centers of the strips.
+
+    Raises
+    ------
+    ValueError
+        If the aperture is too narrow, or too few lines are found or can be
+        followed across the slit.
     """
     from ..extract import extract
 

@@ -1,3 +1,11 @@
+"""
+Spectro-perfectionism experiments (Bolton & Schlegel 2010).
+
+Contains 2D Gaussian model functions, a simple Gaussian ``PSF`` class
+that builds the design matrix for a set of trace positions and solves
+for the fluxes with the spectro-perfectionism reconvolution, and some
+development test functions that read hard-coded local files.
+"""
 import numpy as np
 from astropy.io import fits
 import matplotlib
@@ -6,33 +14,28 @@ from dlnpyutils import utils as dln,plotting as pl
 
 def gaussian2d(x,y,pars):
     """
-    Two dimensional Gaussian model function.
-    
+    Two-dimensional rotated Gaussian model function.
+
     Parameters
     ----------
-    x : numpy array
-      Array of X-values of points for which to compute the Gaussian model.
-    y : numpy array
-      Array of Y-values of points for which to compute the Gaussian model.
-    pars : numpy array or list
-       Parameter list. pars = [amplitude, x0, y0, xsigma, ysigma, theta]
-    deriv : boolean, optional
-       Return the derivatives as well.
-    nderiv : int, optional
-       The number of derivatives to return.  The default is None
-        which means that all are returned if deriv=True.
+    x : numpy.ndarray
+       X-values of the points at which to compute the Gaussian model.
+    y : numpy.ndarray
+       Y-values of the points at which to compute the Gaussian model
+       (same shape as `x`).
+    pars : numpy.ndarray or list
+       Parameter list, ``[amplitude, x0, y0, xsigma, ysigma, theta]``,
+       with `theta` in radians.
 
     Returns
     -------
-    g : numpy array
-      The Gaussian model for the input x/y values and parameters (same
-        shape as x/y).
+    g : numpy.ndarray
+       The Gaussian model for the input x/y values and parameters (same
+       shape as `x` and `y`).
 
-    Example
-    -------
-
-    g = gaussian2d(x,y,pars)
-
+    Examples
+    --------
+    >>> g = gaussian2d(x, y, pars)
     """
     # pars = [amplitude, x0, y0, xsigma, ysigma, theta]
 
@@ -58,37 +61,34 @@ def gaussian2d(x,y,pars):
 
 def gaussian2d_integrate(x, y, pars, osamp=4):
     """
-    Two dimensional Gaussian model function integrated over the pixels.
+    Two-dimensional rotated Gaussian model integrated over the pixels.
 
-   
+    Each pixel is subsampled on an ``osamp`` x ``osamp`` grid and the
+    Gaussian values are averaged over the subpixels.
+
     Parameters
     ----------
-    x : numpy array
-      Array of X-values of points for which to compute the Gaussian model.
-    y : numpy array
-      Array of Y-values of points for which to compute the Gaussian model.
-    pars : numpy array or list
-       Parameter list. pars = [amplitude, x0, y0, xsigma, ysigma, theta]
-    deriv : boolean, optional
-       Return the derivatives as well.
-    nderiv : int, optional
-       The number of derivatives to return.  The default is None
-        which means that all are returned if deriv=True.
+    x : numpy.ndarray
+       X-values (pixel centers) at which to compute the Gaussian model.
+    y : numpy.ndarray
+       Y-values (pixel centers) at which to compute the Gaussian model
+       (same shape as `x`).
+    pars : numpy.ndarray or list
+       Parameter list, ``[amplitude, x0, y0, xsigma, ysigma, theta]``,
+       with `theta` in radians.
     osamp : int, optional
-       The oversampling of the pixel when doing the integrating.
-          Default is 4.
+       The oversampling of each pixel used for the integration.
+       Default is 4.
 
     Returns
     -------
-    g : numpy array
-      The Gaussian model for the input x/y values and parameters (same
-        shape as x/y).
+    g : numpy.ndarray
+       The pixel-integrated Gaussian model for the input x/y values and
+       parameters (same shape as `x` and `y`).
 
-    Example
-    -------
-
-    g = gaussian2d_integrate(x,y,pars)
-
+    Examples
+    --------
+    >>> g = gaussian2d_integrate(x, y, pars)
     """
 
     x = np.atleast_1d(x)
@@ -130,8 +130,40 @@ def gaussian2d_integrate(x, y, pars, osamp=4):
 
 
 class PSF():
+    """
+    Simple 2D Gaussian PSF for spectro-perfectionism extraction.
+
+    Parameters
+    ----------
+    params : list
+       Gaussian shape parameters, ``[xsigma, ysigma, theta]`` (theta in
+       radians).  Must be a list, since it is concatenated with the
+       amplitude and position to form the full Gaussian parameters.
+    osamp : int, optional
+       Default pixel oversampling factor.  None or 1 means the Gaussian is
+       evaluated at pixel centers without integration.  Default is None.
+
+    Attributes
+    ----------
+    params : list
+       The Gaussian shape parameters.
+    osamp : int or None
+       The default oversampling factor.
+    amp : float
+       Amplitude of a unit-volume Gaussian with these sigmas.
+    """
 
     def __init__(self,params,osamp=None):
+        """
+        Initialize the PSF.
+
+        Parameters
+        ----------
+        params : list
+           Gaussian shape parameters, ``[xsigma, ysigma, theta]``.
+        osamp : int, optional
+           Default pixel oversampling factor.  Default is None.
+        """
         # Gaussian parameters
         # pars = [xsigma,ysigma,theta]
         self.params = params
@@ -139,12 +171,55 @@ class PSF():
 
     @property
     def amp(self):
-        """ the amplitude to use for a unit Gaussian  """
+        """
+        The amplitude of a unit-volume Gaussian.
+
+        Returns
+        -------
+        amp : float
+           ``1/(2*pi*xsigma*ysigma)``.
+        """
         # Volume is 2*pi*A*sigx*sigy
         return 1/(2*np.pi*self.params[0]*self.params[1])
         
     def __call__(self,xtrace=None,ytrace=None,bbox=None,osamp=None):
-        """ Create PSF for an array of x/y trace positions. """
+        """
+        Create PSF images for an array of x/y trace positions.
+
+        Each PSF image is flattened and stored as one column of the output,
+        which forms the design matrix ``A`` used by `fit`.
+
+        Parameters
+        ----------
+        xtrace : float, list or numpy.ndarray, optional
+           X-positions of the PSFs.  If None, the code tries to return an
+           example PSF (see Notes).
+        ytrace : float, list or numpy.ndarray, optional
+           Y-positions of the PSFs (same length as `xtrace`).
+        bbox : tuple or list, optional
+           Bounding box ``[ymin, ymax, xmin, xmax]`` (ymax and xmax excluded),
+           or a shape ``[ny, nx]``.  If None, the size is set from the range
+           of the positions plus a 10 pixel margin on each side.
+        osamp : int, optional
+           Oversampling factor.  Default is to use the object's `osamp`.
+
+        Returns
+        -------
+        out : numpy.ndarray
+           Array of shape ``[Npix, Ntrace]`` with one flattened PSF image per
+           column.  Squeezed to 1D if there is only one position.
+
+        Raises
+        ------
+        Exception
+           If `xtrace` and `ytrace` have different lengths, or `bbox` does not
+           have 2 or 4 elements.
+
+        Notes
+        -----
+        With no positions the code calls ``self(10, 10, shape=(25, 25))``, but
+        there is no `shape` keyword, so this raises a TypeError.
+        """
 
         # No positions input, just return an example
         if xtrace is None:
@@ -191,7 +266,28 @@ class PSF():
         return out
 
     def single(self,x0,y0,bbox=None,osamp=None):
-        """ Generate one PSF model."""
+        """
+        Generate one PSF model image.
+
+        Parameters
+        ----------
+        x0 : float
+           PSF x-position.
+        y0 : float
+           PSF y-position.
+        bbox : tuple or list
+           Bounding box ``[ymin, ymax, xmin, xmax]`` (ymax and xmax excluded),
+           or a shape ``[ny, nx]`` (xmin and ymin assumed 0).  Only the size of
+           the box is used; the image pixel grid always starts at 0.
+        osamp : int, optional
+           Oversampling factor.  Default is to use the object's `osamp`.  If
+           None or 1, the Gaussian is evaluated at pixel centers.
+
+        Returns
+        -------
+        im : numpy.ndarray
+           2D PSF image of shape ``[ny, nx]``.
+        """
         # x: PSF x-position
         # y: PSF y position
         # bbox: bounding box [ymin,ymax,xmin,xmax]
@@ -214,7 +310,34 @@ class PSF():
         return im
 
     def model(self,xtrace,ytrace,flux=None,bbox=None,osamp=None):
-        """ Simulate a full 2D image."""
+        """
+        Simulate a full 2D image from a set of PSFs.
+
+        Parameters
+        ----------
+        xtrace : float, list or numpy.ndarray
+           X-positions of the PSFs.
+        ytrace : float, list or numpy.ndarray
+           Y-positions of the PSFs.
+        flux : numpy.ndarray, optional
+           Flux of each PSF.  Default is 1 for all.
+        bbox : tuple or list, optional
+           Bounding box ``[ymin, ymax, xmin, xmax]`` (ymax and xmax excluded),
+           or a shape ``[ny, nx]``.  If None, the size is set from the range
+           of the positions plus a 10 pixel margin on each side.
+        osamp : int, optional
+           Oversampling factor.  Default is to use the object's `osamp`.
+
+        Returns
+        -------
+        im : numpy.ndarray
+           The 2D model image, the flux-weighted sum of the PSFs.
+
+        Raises
+        ------
+        Exception
+           If `bbox` does not have 2 or 4 elements.
+        """
         # x: PSF x-position
         # y: PSF y position
         # bbox: bounding box [ymin,ymax,xmin,xmax]
@@ -256,8 +379,38 @@ class PSF():
         return im
 
     def fit(self,im,xtrace,ytrace,err=None):
-        """ Extract the flux from an image."""
-        # Use the Bolton+Schlege (2010) spectroperfectionism method
+        """
+        Extract the fluxes from an image with spectro-perfectionism.
+
+        Uses the Bolton & Schlegel (2010) method: solve the weighted linear
+        least-squares problem for the fluxes, then reconvolve with the
+        "resolution" matrix ``R`` (from the square root of the inverse
+        covariance) to get fluxes with uncorrelated errors.
+
+        Parameters
+        ----------
+        im : numpy.ndarray
+           The 2D image.
+        xtrace : numpy.ndarray
+           X-positions of the PSFs.
+        ytrace : numpy.ndarray
+           Y-positions of the PSFs.
+        err : numpy.ndarray, optional
+           2D uncertainty image.  Default is 1 for all pixels.
+
+        Returns
+        -------
+        f2 : numpy.ndarray
+           The reconvolved fluxes, ``R*f``, one per PSF.
+        C2 : numpy.ndarray
+           The covariance matrix of `f2`, ``R*C*R.T``.
+
+        Notes
+        -----
+        This builds a dense ``[Npix, Npix]`` weight matrix, so it only works on
+        small images.
+        """
+        # Use the Bolton+Schlegel (2010) spectroperfectionism method
         ntrace = len(xtrace)
         shape = im.shape
         npix = im.size
@@ -293,7 +446,7 @@ class PSF():
         # Q = E I*sqrt(lambda) E-1
         eigvalues,eigbasis = np.linalg.eig(cinv)
         Q = np.matmul(eigbasis,np.matmul(np.identity(ntrace)*np.sqrt(eigvalues),np.linalg.inv(eigbasis)))
-        # Next, definte a normalization vector s through
+        # Next, define a normalization vector s through
         #  s_l = Sum_l Q_lm
         s = np.sum(Q,axis=1)
         # matrix R through
@@ -316,15 +469,36 @@ class PSF():
         
     
     def __str__(self):
-        """ String representation of the PSF."""
+        """
+        String representation of the PSF.
+
+        Returns
+        -------
+        str
+           Class name and the shape parameters.
+        """
         return self.__class__.__name__+'('+str(list(self.params))+')'
 
     def __repr__(self):
-        """ String representation of the PSF."""
+        """
+        String representation of the PSF.
+
+        Returns
+        -------
+        str
+           Class name and the shape parameters.
+        """
         return self.__class__.__name__+'('+str(list(self.params))+')'
 
 
 def test():
+    """
+    Development test of the PSF class.
+
+    Builds model images from a few PSFs and from a synthetic spectrum.  It
+    reads hard-coded local FITS files, so it only runs on the original
+    development machine.
+    """
 
     psf = PSF([1.2,0.9,0.24])
     
@@ -400,13 +574,53 @@ def test():
 from scipy.optimize import curve_fit
 # uses this module's own gaussian2d (was prometheus.models.gaussian2d)
 def gauss2d(xdata,*pars):
+  """
+  Wrapper of `gaussian2d` for ``scipy.optimize.curve_fit``.
+
+  Parameters
+  ----------
+  xdata : list or tuple
+     ``[x, y]`` coordinate arrays.
+  *pars : float
+     Gaussian parameters ``amplitude, x0, y0, xsigma, ysigma, theta``.
+
+  Returns
+  -------
+  numpy.ndarray
+     The flattened Gaussian model.
+  """
   x,y = xdata
   return gaussian2d(x,y,pars).ravel()
 
 def profile(xdata,*pars):
+    """
+    Spectral PSF profile with a Gaussian core and exponential wings.
+
+    Based on Bolton & Schlegel (2010), eq. 5: an elliptical Gaussian core
+    plus a circular exponential wing component.
+
+    Parameters
+    ----------
+    xdata : list or tuple
+       ``[x, y]`` coordinate arrays.
+    *pars : float
+       Profile parameters ``amp, x0, y0, sigma, q, theta, b, r0``:
+       amplitude, center, Gaussian sigma, minor-to-major axis ratio,
+       rotation angle (radians), fraction of flux in the wings, and the
+       characteristic size of the wings.
+
+    Returns
+    -------
+    m : numpy.ndarray
+       The profile values.
+
+    Notes
+    -----
+    The wing term has a ``1/r`` factor, so it is infinite at the center.
+    """
     # from Bolton+Schlegel eq. 5
     x,y = xdata
-    # Unpack parameterse
+    # Unpack parameters
     amp = pars[0]
     x0 = pars[1]
     y0 = pars[2]
@@ -448,6 +662,14 @@ def profile(xdata,*pars):
 
 
 def apgtest():
+    """
+    Development test: fit 2D Gaussians to arc peaks in an APOGEE 2D image.
+
+    Finds bright peaks in a hard-coded APOGEE ``as2D`` image, fits each with
+    a rotated 2D Gaussian, prints the median parameters and makes some
+    plots.  The end of the function is unfinished scratch code (it uses
+    undefined variables), so it does not run to completion.
+    """
 
     filename = '/Users/nidever/sdss5/mwm/apogee/spectro/redux/daily/exposures/apogee-s/60196/as2D-b-46340008.fits'
     hdu = fits.open(filename)

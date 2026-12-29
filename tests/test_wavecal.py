@@ -56,18 +56,18 @@ def max_error_pix(sol, lam, lines):
 def test_find_lines_centroids():
     rng = np.random.default_rng(3)
     x = np.arange(1000, dtype=float)
-    centres = np.sort(rng.uniform(20, 980, 30))
-    centres = centres[np.concatenate([[True], np.diff(centres) > 8])]
-    amps = rng.uniform(300, 5000, centres.size)
+    centers = np.sort(rng.uniform(20, 980, 30))
+    centers = centers[np.concatenate([[True], np.diff(centers) > 8])]
+    amps = rng.uniform(300, 5000, centers.size)
     sig = 1.2
-    f = 100 + sum(a*np.exp(-0.5*((x-c)/sig)**2) for a, c in zip(amps, centres))
+    f = 100 + sum(a*np.exp(-0.5*((x-c)/sig)**2) for a, c in zip(amps, centers))
     f = rng.poisson(f).astype(float)
     t = find_lines(f, err=np.sqrt(f))
-    assert len(t) == centres.size
-    d = np.array([np.min(np.abs(c - t['x'])) for c in centres])
+    assert len(t) == centers.size
+    d = np.array([np.min(np.abs(c - t['x'])) for c in centers])
     # Poisson noise: centroid errors ~0.01-0.05 px
     assert np.max(d) < 0.1
-    pull = np.array([(t['x'][np.argmin(np.abs(c - t['x']))] - c) for c in centres])/t['x_err']
+    pull = np.array([(t['x'][np.argmin(np.abs(c - t['x']))] - c) for c in centers])/t['x_err']
     assert 0.5 < np.std(pull) < 1.6
     assert t.meta['fwhm'] == pytest.approx(2.355*sig, rel=0.1)
 

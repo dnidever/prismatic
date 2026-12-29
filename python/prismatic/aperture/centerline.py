@@ -1,11 +1,11 @@
-"""The centreline of an aperture: a curve parameterized by arc length.
+"""The centerline of an aperture: a curve parameterized by arc length.
 
 Nothing here assumes the trace runs along x, along y, or is single-valued in
 either.  The curve is a cubic B-spline (x(s), y(s)) in the distance s along
 the curve, so ``|dC/ds| = 1`` to within a small tolerance.  Polynomial traces
 y = p(x) or x = p(y) are built as special cases by sampling the polynomial.
 
-Pixel convention used throughout Prismatic: pixel image[iy, ix] has its centre
+Pixel convention used throughout Prismatic: pixel image[iy, ix] has its center
 at (x, y) = (ix, iy).
 """
 
@@ -18,7 +18,19 @@ __all__ = ['Centerline']
 
 
 def _clean_points(x, y):
-    """Drop non-finite points and consecutive duplicates."""
+    """Drop non-finite points and consecutive duplicates.
+
+    Parameters
+    ----------
+    x, y : array_like
+       Point coordinates (flattened).
+
+    Returns
+    -------
+    x, y : ndarray
+       The remaining points, in the original order.  Points closer than
+       1e-9 pixels to the previous point are dropped.
+    """
     x = np.asarray(x, float).ravel()
     y = np.asarray(y, float).ravel()
     good = np.isfinite(x) & np.isfinite(y)
@@ -36,15 +48,39 @@ class Centerline:
 
     Parameters
     ----------
-    knots : array
-       B-spline knot vector, in units of arc length.
-    coef : array, shape (n, 2)
+    knots : array_like
+       B-spline knot vector, in units of arc length.  The curve starts at
+       ``knots[k]``, which must be 0.
+    coef : array_like, shape (n, 2)
        B-spline coefficients for x and y.
-    k : int
-       Spline degree.
+    k : int, optional
+       Spline degree.  Default is 3.
+
+    Attributes
+    ----------
+    length : float
+       Total arc length, ``knots[-k-1]``.
+
+    Raises
+    ------
+    ValueError
+       If the arc length does not start at s=0.
+
+    Notes
+    -----
+    The constructor does not check that the spline is really parameterized
+    by arc length; the class methods take care of that.  The spline
+    extrapolates beyond 0 and `length`.
     """
 
     def __init__(self, knots, coef, k=3):
+        """Initialize the curve.
+
+        Parameters
+        ----------
+        knots, coef, k
+           See :class:`Centerline`.
+        """
         self._spl = BSpline(np.asarray(knots, float), np.asarray(coef, float),
                             int(k), extrapolate=True)
         self._d1 = self._spl.derivative(1)
@@ -63,16 +99,28 @@ class Centerline:
 
         Parameters
         ----------
-        x, y : arrays
-           Points along the curve, in order.
-        weights : array, optional
+        x, y : array_like
+           Points along the curve, in order.  Non-finite points and
+           consecutive duplicates are dropped.
+        weights : array_like, optional
            Weights for a least-squares fit (only used with nknots).
         nknots : int, optional
            If given, fit a smoothing least-squares spline with this many
-           uniform interior knots (use this for noisy traced centres).
+           uniform interior knots (use this for noisy traced centers).
            Otherwise the curve passes through every point.
-        tol : float
+        tol : float, optional
            Accuracy, in pixels, of the arc-length reparameterization.
+           Default is 1e-5.
+
+        Returns
+        -------
+        Centerline
+           The curve, parameterized by arc length.
+
+        Raises
+        ------
+        ValueError
+           If fewer than two distinct points remain.
         """
         x, y = _clean_points(x, y)
         if x.size < 2:
@@ -91,7 +139,30 @@ class Centerline:
 
     @classmethod
     def from_function(cls, func, t0, t1, nsample=None, tol=1e-5):
-        """Curve from a parametric function func(t) -> (x, y), t0 <= t <= t1."""
+        """Curve from a parametric function func(t) -> (x, y), t0 <= t <= t1.
+
+        The function is sampled at `nsample` values of t, an interpolating
+        cubic spline is put through the samples, and the result is
+        reparameterized by arc length.
+
+        Parameters
+        ----------
+        func : callable
+           Function of an array t returning the arrays (x, y).
+        t0, t1 : float
+           Range of the parameter t.
+        nsample : int, optional
+           Number of samples in t.  Default is about two per pixel of curve
+           length (estimated from 51 samples), clipped to 50..50000.
+        tol : float, optional
+           Accuracy, in pixels, of the arc-length reparameterization.
+           Default is 1e-5.
+
+        Returns
+        -------
+        Centerline
+           The curve, parameterized by arc length.
+        """
         if nsample is None:
             x0, y0 = func(np.linspace(t0, t1, 51))
             nsample = int(np.clip(2*np.sum(np.hypot(np.diff(x0), np.diff(y0))), 50, 50000))
@@ -106,7 +177,29 @@ class Centerline:
 
         axis='x': y = polyval(coef, x) for vmin <= x <= vmax.
         axis='y': x = polyval(coef, y) for vmin <= y <= vmax.
-        `coef` is in numpy.polyval order (highest power first).
+
+        Parameters
+        ----------
+        coef : array_like
+           Polynomial coefficients in numpy.polyval order (highest power
+           first).
+        vmin, vmax : float
+           Range of the independent coordinate.
+        axis : {'x', 'y'}, optional
+           The independent coordinate.  Default is 'x'.
+        tol : float, optional
+           Accuracy, in pixels, of the arc-length reparameterization.
+           Default is 1e-5.
+
+        Returns
+        -------
+        Centerline
+           The curve, parameterized by arc length from the vmin end.
+
+        Raises
+        ------
+        ValueError
+           If `axis` is not 'x' or 'y'.
         """
         coef = np.asarray(coef, float)
         if axis == 'x':
@@ -119,7 +212,25 @@ class Centerline:
 
     @classmethod
     def line(cls, x0, y0, x1, y1):
-        """Straight segment from (x0, y0) to (x1, y1)."""
+        """Straight segment from (x0, y0) to (x1, y1).
+
+        Parameters
+        ----------
+        x0, y0 : float
+           Start point (s=0).
+        x1, y1 : float
+           End point (s=length).
+
+        Returns
+        -------
+        Centerline
+           The segment, exactly linear in s.
+
+        Raises
+        ------
+        ValueError
+           If the two end points are the same.
+        """
         L = float(np.hypot(x1-x0, y1-y0))
         if L <= 0:
             raise ValueError('the two end points are the same')
@@ -137,6 +248,27 @@ class Centerline:
         interpolating spline in s is put through them.  The node spacing is
         halved until the new curve is within tol/2 pixels of the original at
         five test points in every interval between nodes.
+
+        Parameters
+        ----------
+        spl : scipy.interpolate.BSpline
+           Spline C(t) with 2-column output (x, y).
+        t0, t1 : float
+           Range of the parameter t.
+        tol : float, optional
+           Accuracy in pixels.  Default is 1e-5.
+
+        Returns
+        -------
+        Centerline
+           The curve in arc length.
+
+        Notes
+        -----
+        The arc length is computed by trapezoid integration of the speed on
+        a fine grid in t.  The node spacing starts at min(8, length/4)
+        pixels, and the loop also stops once there are more than 100000
+        nodes, even if the tolerance is not met.
         """
         d1 = spl.derivative()
         nfine = int(np.clip(20*(t1-t0), 2000, 400000))
@@ -160,41 +292,104 @@ class Centerline:
 
     # --- evaluation -------------------------------------------------------
     def __call__(self, s):
-        """Position (x, y) at arc length s."""
+        """Position (x, y) at arc length s.
+
+        Parameters
+        ----------
+        s : float or array_like
+           Arc length.  Values outside [0, length] are extrapolated.
+
+        Returns
+        -------
+        x, y : ndarray
+           Coordinates, with the shape of `s`.
+        """
         p = self._spl(np.asarray(s, float))
         return p[..., 0], p[..., 1]
 
     def tangent(self, s):
-        """Unit tangent (tx, ty), pointing towards increasing s."""
+        """Unit tangent (tx, ty), pointing toward increasing s.
+
+        Parameters
+        ----------
+        s : float or array_like
+           Arc length.
+
+        Returns
+        -------
+        tx, ty : ndarray
+           Components of the unit tangent.
+        """
         d = self._d1(np.asarray(s, float))
         n = np.hypot(d[..., 0], d[..., 1])
         return d[..., 0]/n, d[..., 1]/n
 
     def normal(self, s):
-        """Unit normal (nx, ny): the tangent turned 90 degrees anticlockwise.
+        """Unit normal (nx, ny): the tangent turned 90 degrees counterclockwise.
 
-        For a trace running towards +x the normal points towards +y, so u
+        For a trace running toward +x the normal points toward +y, so u
         (the offset across the aperture) increases with y.
+
+        Parameters
+        ----------
+        s : float or array_like
+           Arc length.
+
+        Returns
+        -------
+        nx, ny : ndarray
+           Components of the unit normal, (-ty, tx).
         """
         tx, ty = self.tangent(s)
         return -ty, tx
 
     def curvature(self, s):
-        """Signed curvature (1/pixels); positive turns anticlockwise."""
+        """Signed curvature (1/pixels); positive turns counterclockwise.
+
+        Parameters
+        ----------
+        s : float or array_like
+           Arc length.
+
+        Returns
+        -------
+        ndarray
+           Curvature ``(x' y'' - y' x'') / |C'|**3``.
+        """
         s = np.asarray(s, float)
         d1, d2 = self._d1(s), self._d2(s)
         num = d1[..., 0]*d2[..., 1] - d1[..., 1]*d2[..., 0]
         return num/np.hypot(d1[..., 0], d1[..., 1])**3
 
     def sample(self, step=1.0):
-        """Points every `step` pixels along the curve: (s, x, y)."""
+        """Points every `step` pixels along the curve: (s, x, y).
+
+        Parameters
+        ----------
+        step : float, optional
+           Maximum spacing in arc length.  The points are spaced evenly from
+           0 to `length`, so the actual spacing is at most `step`.
+           Default is 1.0.
+
+        Returns
+        -------
+        s, x, y : ndarray
+           Arc lengths and positions of at least two points, including both
+           ends.
+        """
         n = max(int(np.ceil(self.length/step))+1, 2)
         s = np.linspace(0, self.length, n)
         x, y = self(s)
         return s, x, y
 
     def bounds(self):
-        """(xmin, xmax, ymin, ymax) of the curve."""
+        """(xmin, xmax, ymin, ymax) of the curve.
+
+        Returns
+        -------
+        xmin, xmax, ymin, ymax : float
+           Extremes of points sampled every 0.5 pixels along the curve.
+        """
         s, x, y = self.sample(0.5)
         return x.min(), x.max(), y.min(), y.max()
 
@@ -204,6 +399,28 @@ class Centerline:
         u is the signed distance along the normal.  For points beyond an end
         of the curve, s is extended linearly along the end tangent, so it is
         < 0 or > length; s therefore tells whether a point lies off the ends.
+
+        Parameters
+        ----------
+        x, y : float or array_like
+           Pixel coordinates.  They are broadcast against each other.
+        maxiter : int, optional
+           Maximum number of Newton iterations.  Default is 30.
+        tol : float, optional
+           Convergence tolerance on the largest step in s.  Default is 1e-8.
+
+        Returns
+        -------
+        s, u : ndarray
+           Trace coordinates, with the broadcast shape of `x` and `y`.
+
+        Notes
+        -----
+        The starting guess is the nearest of the points sampled every 0.5
+        pixels (a KD-tree, built on the first call and cached).  Newton
+        steps are limited to 2 pixels and s is kept within [0, length]
+        during the iteration.  For points off the ends, u is measured from
+        the end point along the end normal.
         """
         x = np.asarray(x, float)
         y = np.asarray(y, float)
@@ -243,14 +460,41 @@ class Centerline:
 
     # --- serialization ----------------------------------------------------
     def to_dict(self):
+        """Plain dictionary describing the curve.
+
+        Returns
+        -------
+        dict
+           Keys 'knots', 'coef' (lists) and 'k'.
+        """
         return {'knots': self._spl.t.tolist(), 'coef': self._spl.c.tolist(),
                 'k': int(self._spl.k)}
 
     @classmethod
     def from_dict(cls, d):
+        """Rebuild a curve written by `to_dict`.
+
+        Parameters
+        ----------
+        d : dict
+           Dictionary with keys 'knots', 'coef' and optionally 'k'
+           (default 3).
+
+        Returns
+        -------
+        Centerline
+           The rebuilt curve.
+        """
         return cls(d['knots'], d['coef'], d.get('k', 3))
 
     def __repr__(self):
+        """Short description of the curve.
+
+        Returns
+        -------
+        str
+           The length and the two end points.
+        """
         x0, y0 = self(0.0)
         x1, y1 = self(self.length)
         return 'Centerline(length={:.2f}, ({:.2f},{:.2f}) -> ({:.2f},{:.2f}))'.format(

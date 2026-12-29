@@ -9,7 +9,23 @@ __all__ = ['find_lines', 'continuum', 'gauss_centroid', 'rough_fwhm']
 
 
 def continuum(flux, size=None):
-    """Smooth lower envelope of an emission-line spectrum."""
+    """Smooth lower envelope of an emission-line spectrum.
+
+    A running 20th percentile followed by a running median, both of width
+    `size`.
+
+    Parameters
+    ----------
+    flux : array_like
+        Spectrum.  NaNs are treated as zero.
+    size : int, optional
+        Filter width in samples.  Default is ``max(21, len(flux)//40)``.
+
+    Returns
+    -------
+    cont : ndarray
+        The continuum, same length as `flux`.
+    """
     f = np.nan_to_num(np.asarray(flux, float))
     if size is None:
         size = max(21, f.size//40)
@@ -17,15 +33,48 @@ def continuum(flux, size=None):
 
 
 def _gauss_pix(x, amp, cen, sig, bg):
-    """Gaussian integrated over unit pixels centred on x."""
+    """Gaussian integrated over unit pixels centered on x, plus a constant.
+
+    Parameters
+    ----------
+    x : array_like
+        Pixel centers.
+    amp : float
+        Integrated flux of the Gaussian.
+    cen : float
+        Center.
+    sig : float
+        Gaussian sigma.
+    bg : float
+        Constant background.
+
+    Returns
+    -------
+    model : ndarray
+        Model value in each pixel.
+    """
     a = (x + 0.5 - cen)/(np.sqrt(2)*sig)
     b = (x - 0.5 - cen)/(np.sqrt(2)*sig)
     return amp*0.5*(erf(a) - erf(b)) + bg
 
 
 def rough_fwhm(q, c):
-    """Half-maximum width (samples) of the peak at index c, as used to set
-    the line-fit window."""
+    """Rough half-maximum width of a peak, used to set the line-fit window.
+
+    Walks outward from `c` until the value drops to half of ``q[c]``.
+
+    Parameters
+    ----------
+    q : ndarray
+        Continuum-subtracted spectrum.
+    c : int
+        Index of the peak.
+
+    Returns
+    -------
+    fwhm : float
+        Width in samples.
+    """
     n = q.size
     half = q[c]/2
     lo = c
@@ -40,13 +89,35 @@ def rough_fwhm(q, c):
 def gauss_centroid(q, e, c, fwhm):
     """Fit a pixel-integrated Gaussian plus constant to the peak at index c.
 
-    This fit defines Prismatic's line centres, and so the wavelength scale
-    (the LSF is built to agree with it, see `prismatic.wavecal.lsf`).
-    The window is +-(ceil(1.5 fwhm) + 1) samples and the samples are
-    weighted by their errors.  (For an asymmetric line the centre then
-    depends slightly on the line's contrast; the LSF follows the bright-line
-    limit, which dominates the wavelength fits.)  Returns the least_squares
-    result (x = amp, centre, sigma, background) or None.
+    This fit defines Prismatic's line centers, and so the wavelength scale
+    (the LSF is built to agree with it, see :mod:`prismatic.wavecal.lsf`).
+
+    Parameters
+    ----------
+    q : ndarray
+        Continuum-subtracted spectrum.
+    e : ndarray
+        Errors of `q`; non-finite values mark samples to ignore.
+    c : int
+        Index of the peak.
+    fwhm : float
+        Expected FWHM in samples; sets the window, the starting width and
+        the upper bound on sigma (``3*fwhm``).
+
+    Returns
+    -------
+    result : scipy.optimize.OptimizeResult or None
+        The :func:`scipy.optimize.least_squares` result, with
+        ``x = (amp, center, sigma, background)``, or None if fewer than 5
+        samples are usable or the fit fails.
+
+    Notes
+    -----
+    The window is +-(ceil(1.5 fwhm) + 1) samples and the samples are weighted
+    by their errors.  The center is bounded to within 1.5 samples of `c`.
+    For an asymmetric line the center then depends slightly on the line's
+    contrast; the LSF follows the bright-line limit, which dominates the
+    wavelength fits.
     """
     n = q.size
     hw = int(np.ceil(1.5*fwhm)) + 1
@@ -61,6 +132,7 @@ def gauss_centroid(q, e, c, fwhm):
     ee = np.where(good, e[lo:hi], np.inf)
 
     def resid(p):
+        """Error-weighted residuals of the model for parameters p."""
         return (_gauss_pix(xx, *p) - yy)/ee
 
     try:
@@ -74,29 +146,38 @@ def find_lines(flux, err=None, x=None, nsigma=5.0, fwhm=None, maxlines=None,
                blend=1.0):
     """Find and centroid emission lines.
 
+    Candidates are local maxima more than `nsigma` above the continuum.  Each
+    is fit with :func:`gauss_centroid`.  Features much narrower or wider than
+    the typical line, lines near the ends, and duplicates are removed.
+
     Parameters
     ----------
-    flux : array
-       Spectrum (counts per sample).
-    err : array, optional
-       Errors; estimated from the scatter about the continuum if not given.
-    x : array, optional
-       Coordinate of each sample (default the index); e.g. the s of an
-       extracted Spectrum.  Positions are returned in this coordinate.
-    nsigma : float
-       Detection threshold (peak above continuum, in sigma).
+    flux : array_like
+        Spectrum (counts per sample).
+    err : array_like, optional
+        Errors; estimated from the scatter about the continuum if not given.
+    x : array_like, optional
+        Coordinate of each sample (default the index), e.g. the s of an
+        extracted Spectrum.  Positions are returned in this coordinate.
+    nsigma : float, optional
+        Detection threshold (peak above continuum, in sigma).  Default is 5.0.
     fwhm : float, optional
-       Expected FWHM in samples; estimated from the brightest lines if
-       not given.
+        Expected FWHM in samples; estimated from the brightest lines if
+        not given.
     maxlines : int, optional
-       Keep only the brightest lines.
-    blend : float
-       Lines closer than blend*FWHM to a brighter one are flagged as blends.
+        Keep only the brightest lines.  Default is None (keep all).
+    blend : float, optional
+        Lines closer than ``blend*FWHM`` to another line with more than 0.2 of
+        their flux are flagged as blends.  Default is 1.0.
 
     Returns
     -------
-    astropy Table with columns x, x_err, flux, flux_err, fwhm, peak, snr,
-    blend (bool), sorted by x.
+    lines : astropy.table.Table
+        Columns ``pixel`` (center in samples), ``x``, ``x_err`` (center in the
+        `x` coordinate), ``flux``, ``flux_err``, ``fwhm`` (samples), ``peak``,
+        ``snr`` and ``blend`` (bool), sorted by position.  ``meta['fwhm']`` is
+        the median fitted FWHM of the brighter half of the lines.  If no lines
+        are found the table is empty (and has no ``pixel`` column).
     """
     from astropy.table import Table
     f = np.nan_to_num(np.asarray(flux, float))
@@ -151,7 +232,7 @@ def find_lines(flux, err=None, x=None, nsigma=5.0, fwhm=None, maxlines=None,
     bright = arr[:, 6] > np.percentile(arr[:, 6], 50)
     wref = np.median(arr[bright, 4]) if np.any(bright) else fwhm
     okw = (arr[:, 4] > 0.5*wref) & (arr[:, 4] < 2.0*wref)
-    # lines cut by the ends of the spectrum have biased centres
+    # lines cut by the ends of the spectrum have biased centers
     okw &= (arr[:, 0] > wref) & (arr[:, 0] < n - 1 - wref)
     arr = arr[okw]
     if arr.shape[0] == 0:

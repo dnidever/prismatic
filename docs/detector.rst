@@ -14,7 +14,7 @@ Read noise
     :math:`\sqrt 2`. The MAD is biased on integer data.
 Gain
     Photon transfer on flat pairs: pixels are binned by level, and each bin's
-    variance of the difference against its mean gives the gain. Structured fibre
+    variance of the difference against its mean gives the gain. Structured fiber
     and slit flats work as well as uniform ones.
 Dark
     The median of the darks per second, kept as a smooth part plus the
@@ -23,6 +23,6 @@ Dark
 Cosmic rays
     :func:`~prismatic.detector.cosmic_ray_mask` works on single frames. A pixel
     is flagged when it is well above its local median and much brighter than its
-    neighbours in at least two of the four directions. This spares arc lines,
+    neighbors in at least two of the four directions. This spares arc lines,
     traces, slit edges and their corners, which are bright in at most one
     direction.

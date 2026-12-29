@@ -1,6 +1,6 @@
 """Columns of the linear extraction model.
 
-The image is modelled as
+The image is modeled as::
 
     D(pixel) = sum_c  sum_j  x[c, j] * A[c, j](pixel)
 
@@ -24,23 +24,49 @@ __all__ = ['Component', 'flux_component', 'sky_component']
 class Component:
     """A block of unknowns of the linear model.
 
+    Parameters
+    ----------
+    aperture : int
+        Position of the aperture in its ApertureSet.
+    kind : str
+        'flux' or 'sky'.
+    n : int
+        Number of unknowns.
+    rows, cols, vals : array_like
+        Design-matrix entries (flat pixel index, local unknown index, value).
+        They are sorted by col here.
+    pos : array_like, shape (n,)
+        Fractional position of each unknown along the aperture.
+    info : dict, optional
+        Whatever is needed to interpret the unknowns.
+
     Attributes
     ----------
     aperture : int
-       Position of the aperture in its ApertureSet.
+        Position of the aperture in its ApertureSet.
     kind : str
-       'flux' or 'sky'.
+        'flux' or 'sky'.
     n : int
-       Number of unknowns.
-    rows, cols, vals : arrays
-       Design-matrix entries, sorted by col.
-    pos : array (n,)
-       Fractional position of each unknown along the aperture (non-decreasing).
+        Number of unknowns.
+    rows, cols, vals : ndarray
+        Design-matrix entries, sorted by col.
+    pos : ndarray, shape (n,)
+        Fractional position of each unknown along the aperture (non-decreasing).
+    entry_pos : ndarray
+        Position of every entry (``pos[cols]``), for selecting the entries of
+        a tile.
     info : dict
-       Whatever is needed to interpret the unknowns (sample centres, knots...).
+        Whatever is needed to interpret the unknowns (sample centers, knots...).
     """
 
     def __init__(self, aperture, kind, n, rows, cols, vals, pos, info=None):
+        """Store the entries sorted by column; see the class docstring.
+
+        Parameters
+        ----------
+        aperture, kind, n, rows, cols, vals, pos, info
+            See the class docstring.
+        """
         order = np.argsort(cols, kind='stable')
         self.aperture = int(aperture)
         self.kind = kind
@@ -54,12 +80,34 @@ class Component:
         self.entry_pos = self.pos[self.cols] if self.cols.size else np.zeros(0)
 
     def __repr__(self):
+        """Short description with the aperture, kind and sizes.
+
+        Returns
+        -------
+        text : str
+            Representation string.
+        """
         return 'Component(aperture={:d}, kind={!r}, n={:d}, entries={:d})'.format(
             self.aperture, self.kind, self.n, self.vals.size)
 
 
 def _sum_duplicates(rows, cols, vals, ncol):
-    """Combine entries with the same (row, col)."""
+    """Combine entries with the same (row, col).
+
+    Parameters
+    ----------
+    rows, cols : ndarray of int
+        Entry indices.
+    vals : ndarray
+        Entry values.
+    ncol : int
+        Number of columns (used to build a combined key).
+
+    Returns
+    -------
+    rows, cols, vals : ndarray
+        Unique entries, sorted by row then col, with summed values.
+    """
     if rows.size == 0:
         return rows, cols, vals
     key = rows*ncol + cols
@@ -84,26 +132,41 @@ def flux_component(ap, shape, index=0, ds=None, order=0, oversample=5, profile=N
     Parameters
     ----------
     ap : Aperture
-    shape : tuple
-       Image shape.
-    index : int
-       Position of the aperture in its set.
-    ds : float or None
-       Sample spacing along the trace, in pixels.  None (default, order 0):
-       native sampling, one sample per pixel row or column the centreline
-       crosses (see native_edges); this keeps the samples in step with the
-       pixels.  Boxes of a fixed ds that are out of step with the pixels
-       (e.g. edges on pixel centres) make the fit nearly singular.
-    order : int
-       0 (boxes) or 1 (hats, spacing ds, default 1).
-    oversample : int
-       Sub-pixels per pixel side.
+        The aperture.
+    shape : tuple of int
+        Image shape.
+    index : int, optional
+        Position of the aperture in its set.  Default is 0.
+    ds : float, optional
+        Sample spacing along the trace, in pixels.  None (default) with
+        order 0: native sampling, one sample per pixel row or column the
+        centerline crosses (see :func:`native_edges`); this keeps the samples
+        in step with the pixels.  Boxes of a fixed ds that are out of step
+        with the pixels (e.g. edges on pixel centers) make the fit nearly
+        singular.  With order 1 the default spacing is 1.
+    order : int, optional
+        0 (boxes, default) or 1 (hats).
+    oversample : int, optional
+        Sub-pixels per pixel side.  Default is 5.
     profile : Profile, optional
-       Profile to use instead of ap.profile (e.g. a boxcar window).
-    area : bool
-       Instead of the model, return the fraction of each pixel's area that
-       lies inside the profile's nonzero region and in each sample (order 0
-       only).  Summing pixels with these weights is a boxcar extraction.
+        Profile to use instead of ``ap.profile`` (e.g. a boxcar window).
+    area : bool, optional
+        Instead of the model, return the fraction of each pixel's area that
+        lies inside the profile's nonzero region and in each sample (order 0
+        only).  Summing pixels with these weights is a boxcar extraction.
+        Default is False.
+
+    Returns
+    -------
+    comp : Component
+        A 'flux' component; ``info`` holds ``s`` (sample centers), ``width``,
+        ``ds``, ``order`` and ``halfsupport``.
+
+    Raises
+    ------
+    ValueError
+        If `order` is not 0 or 1, the aperture is not on the image, the
+        samples are smaller than a sub-pixel, or `area` is used with order 1.
     """
     prof = ap.profile if profile is None else profile
     L = ap.length
@@ -117,14 +180,14 @@ def flux_component(ap, shape, index=0, ds=None, order=0, oversample=5, profile=N
             edges = np.linspace(0.0, L, nsamp+1)
         nsamp = edges.size-1
         width = np.diff(edges)
-        centres = 0.5*(edges[1:]+edges[:-1])
+        centers = 0.5*(edges[1:]+edges[:-1])
         ds = float(np.median(width))
     elif order == 1:
         if ds is None:
             ds = 1.0
         nsamp = max(int(round(L/ds)), 1) + 1
-        centres = np.linspace(0, L, nsamp)
-        h = centres[1]-centres[0]
+        centers = np.linspace(0, L, nsamp)
+        h = centers[1]-centers[0]
         width = np.full(nsamp, h)
         width[[0, -1]] = h/2
     else:
@@ -194,20 +257,32 @@ def flux_component(ap, shape, index=0, ds=None, order=0, oversample=5, profile=N
     rows, cols, vals = _sum_duplicates(rows.astype(np.int64), cols.astype(np.int64),
                                        vals, nsamp)
     rows = fp.index[rows]
-    return Component(index, 'flux', nsamp, rows, cols, vals, centres/L,
-                     info={'s': centres, 'width': width, 'ds': ds, 'order': order,
+    return Component(index, 'flux', nsamp, rows, cols, vals, centers/L,
+                     info={'s': centers, 'width': width, 'ds': ds, 'order': order,
                            'halfsupport': (1.0 if order == 0 else 1.5)*ds + 1.0})
 
 
 def native_edges(ap, minfrac=0.3):
-    """Sample edges in s at the pixel boundaries the centreline crosses.
+    """Sample edges in s at the pixel boundaries the centerline crosses.
 
-    Along each stretch of the centreline the dominant axis is the one the
-    tangent is closer to; an edge is placed wherever the centreline crosses
+    Along each stretch of the centerline the dominant axis is the one the
+    tangent is closer to; an edge is placed wherever the centerline crosses
     a pixel boundary (half-integer coordinate) of that axis.  For a trace
     along x this is one sample per column.  Samples shorter than `minfrac`
     of the median (where the dominant axis switches) are merged with a
-    neighbour.
+    neighbor.
+
+    Parameters
+    ----------
+    ap : Aperture
+        The aperture.
+    minfrac : float, optional
+        Shortest allowed sample, as a fraction of the median.  Default is 0.3.
+
+    Returns
+    -------
+    edges : ndarray
+        Increasing sample edges from 0 to ``ap.length``.
     """
     L = ap.length
     s = np.linspace(0, L, max(int(np.ceil(L*20)), 2)+1)
@@ -233,7 +308,7 @@ def native_edges(ap, minfrac=0.3):
     if edges.size > 2:
         w = np.diff(edges)
         med = np.median(w[1:-1]) if w.size > 2 else np.median(w)
-        # merge short interior samples into the shorter neighbour
+        # merge short interior samples into the shorter neighbor
         keep = np.ones(edges.size, bool)
         for i in np.argsort(w):
             if w[i] >= minfrac*med:
@@ -259,6 +334,19 @@ def _trap_cdf(t, a, b):
 
     This is the distribution of s over a small square whose sides project to
     lengths a and b along s: a trapezoid.
+
+    Parameters
+    ----------
+    t : array_like
+        Offsets at which to evaluate the CDF.
+    a, b : array_like
+        Projected side lengths (broadcast with `t`).
+
+    Returns
+    -------
+    F : ndarray
+        CDF values in [0, 1]; a uniform CDF if one length is 0, a step if
+        both are.
     """
     t, a, b = np.broadcast_arrays(np.asarray(t, float), np.asarray(a, float),
                                   np.asarray(b, float))
@@ -281,7 +369,26 @@ def _trap_cdf(t, a, b):
 
 
 def _gradients(ap, s, u, h=1e-3):
-    """Gradients of s and u with respect to (x, y), and |d(x,y)/d(s,u)|."""
+    """Gradients of s and u with respect to (x, y), and |d(x,y)/d(s,u)|.
+
+    Parameters
+    ----------
+    ap : Aperture
+        The aperture.
+    s, u : ndarray
+        Trace coordinates.
+    h : float, optional
+        Step in s of the numerical derivative.  Default is 1e-3.
+
+    Returns
+    -------
+    gs : tuple of ndarray
+        (ds/dx, ds/dy).
+    gu : tuple of ndarray
+        (du/dx, du/dy).
+    jac : ndarray
+        Absolute Jacobian determinant of the map (s, u) -> (x, y).
+    """
     x1, y1 = ap.to_pixel(s+h, u)
     x0, y0 = ap.to_pixel(s-h, u)
     pxs, pys = (x1-x0)/(2*h), (y1-y0)/(2*h)
@@ -294,7 +401,22 @@ def _gradients(ap, s, u, h=1e-3):
 
 
 def _profile_footprint(ap, shape, prof):
-    """Footprint of an aperture using the extent of another profile."""
+    """Footprint of an aperture using the extent of another profile.
+
+    Parameters
+    ----------
+    ap : Aperture
+        The aperture (not changed; a shallow copy is used without edges).
+    shape : tuple of int
+        Image shape.
+    prof : Profile
+        Profile whose extent sets the footprint.
+
+    Returns
+    -------
+    fp : Footprint
+        Pixels of the footprint, padded by 1 pixel at the sides and ends.
+    """
     import copy
     tmp = copy.copy(ap)
     tmp.profile = prof
@@ -305,20 +427,47 @@ def _profile_footprint(ap, shape, prof):
 def sky_component(ap, shape, index=0, bkspace=1.0, udeg=0, pad=0.0, region=None):
     """Sky (or local background) unknowns of one aperture.
 
-    sky(pixel) = sum_j sum_m  c[j, m] B_j(s) P_m(u/umax)
+    The sky is modeled as::
 
-    with B_j cubic B-splines in s with knots every `bkspace` pixels and P_m
-    Legendre polynomials of degree m <= udeg.  Because s is the coordinate
-    along lines of constant wavelength, a tilted slit gives sky lines that
-    are sharp in s even though they are slanted on the detector, and the
-    B-spline (with bkspace below a pixel if wanted) is sampled at many
-    different s by different pixels.
+        sky(pixel) = sum_j sum_m  c[j, m] B_j(s) P_m(u/umax)
+
+    with B_j cubic B-splines in s with knots spaced by about `bkspace` pixels
+    (equal intervals, no closer than `bkspace`) and P_m Legendre polynomials
+    of degree m <= udeg.  Because s is the coordinate along lines of constant
+    wavelength, a tilted slit gives sky lines that are sharp in s even though
+    they are slanted on the detector, and the B-spline (with bkspace below a
+    pixel if wanted) is sampled at many different s by different pixels.
+    Each pixel's entries are scaled by the fraction of its area inside the
+    sky region.
 
     Parameters
     ----------
-    pad : float
-       Pixels added on each side of the aperture's extent (use this for a
-       local background around a fibre trace).
+    ap : Aperture
+        The aperture.
+    shape : tuple of int
+        Image shape.
+    index : int, optional
+        Position of the aperture in its set.  Default is 0.
+    bkspace : float, optional
+        Knot spacing in s (pixels).  Default is 1.0.
+    udeg : int, optional
+        Highest Legendre degree in u.  Default is 0.
+    pad : float, optional
+        Pixels added on each side of the aperture's extent (use this for a
+        local background around a fiber trace).  Default is 0.0.
+    region : Footprint, optional
+        Pixels to use instead of the aperture's padded footprint.
+
+    Returns
+    -------
+    comp : Component
+        A 'sky' component with ``nb*(udeg+1)`` unknowns; ``info`` holds
+        ``knots``, ``k``, ``udeg``, ``umax`` and ``halfsupport``.
+
+    Raises
+    ------
+    ValueError
+        If the aperture is not on the image.
     """
     fp = ap.footprint(shape, pad=pad+1.0, endpad=1.0) if region is None else region
     if len(fp) == 0:
@@ -366,7 +515,22 @@ def sky_component(ap, shape, index=0, bkspace=1.0, udeg=0, pad=0.0, region=None)
 
 
 def sky_spectrum(comp, coef, s):
-    """Sky surface brightness on the centreline (u=0) at positions s."""
+    """Sky surface brightness on the centerline (u=0) at positions s.
+
+    Parameters
+    ----------
+    comp : Component
+        A 'sky' component from :func:`sky_component`.
+    coef : array_like
+        Its fitted coefficients.
+    s : array_like
+        Positions along the trace; clipped to the knot range.
+
+    Returns
+    -------
+    sky : ndarray
+        Sky in counts per pixel.
+    """
     nm = comp.info['udeg']+1
     c = np.asarray(coef).reshape(-1, nm)
     p0 = legendre.legval(0.0, np.eye(nm).T)  # P_m(0) for each m

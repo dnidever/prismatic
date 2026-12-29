@@ -2,7 +2,47 @@
 import numpy as np
 
 def weightedregression(x,y,w,axis=0,zero=False):
-    """ Perform weighted simple linear regression on 2D data."""
+    """
+    Perform weighted simple linear regression, optionally along an axis of 2D data.
+
+    Fits ``y = m*x + b`` (or ``y = m*x`` if `zero` is True) using weights
+    `w`.  The weights are normalized to sum to one over the points where
+    both `x` and `y` are finite.  NaN values are ignored in the sums.  The
+    residual scatter is estimated from the data and used for the
+    uncertainties.
+
+    Parameters
+    ----------
+    x : numpy.ndarray
+       Independent variable, 1D or 2D.
+    y : numpy.ndarray
+       Dependent variable, same shape as `x`.
+    w : numpy.ndarray
+       Weights for each point, same shape as `x` (relative weights, they
+       are normalized internally).
+    axis : int, optional
+       Axis along which to do the regression for 2D input.  Ignored (all
+       points used) if `x` is 1D.  Default is 0.
+    zero : bool, optional
+       If True, force the intercept to zero and fit only ``y = m*x``.
+       Default is False.
+
+    Returns
+    -------
+    m : float or numpy.ndarray
+       Slope.
+    merr : float or numpy.ndarray
+       Uncertainty in the slope.
+    b : float or numpy.ndarray
+       Intercept.  Only returned if `zero` is False.
+    berr : float or numpy.ndarray
+       Uncertainty in the intercept.  Only returned if `zero` is False.
+
+    Examples
+    --------
+    >>> m, merr, b, berr = weightedregression(x, y, w)
+    >>> m, merr = weightedregression(x, y, w, zero=True)
+    """
     # zero means the intercept = 0, y = m*x
     
     if x.ndim==1:

@@ -1,3 +1,11 @@
+"""
+Pattern-based arc line identification (unfinished sketch).
+
+The idea is to identify arc lines the way astrometry.net matches stars:
+use patterns (spacing and flux ratios) in groups of neighboring lines
+to match an observed arc spectrum to a line list without an initial
+wavelength solution.
+"""
 import numpy as np
 
 
@@ -16,8 +24,30 @@ import numpy as np
 
 def identify(data,linelist):
     """
-    Identify emission lines in an arc spectrum in a linelist using
-    patterns in the lines.
+    Identify emission lines in an arc spectrum using patterns in the lines.
+
+    For each set of three neighboring lines, the ratio of the two spacings
+    and the flux ratios are computed, both for the line list and for the
+    observed peaks, and the two sets of patterns are compared.
+
+    Parameters
+    ----------
+    data : numpy.ndarray
+       The arc spectrum (currently unused; the sketch reads hard-coded
+       test data).
+    linelist : astropy.table.Table
+       Line list with "wave" and "intens" columns.
+
+    Returns
+    -------
+    wlist : list of dict
+       Line-list patterns (never reached; see Raises).
+
+    Raises
+    ------
+    NotImplementedError
+       Always.  This function is an unfinished sketch, kept as the seed for
+       a blind arc solver.
     """
     # Early sketch (LVM commissioning test data hard-coded below).  Kept as the
     #  seed for the blind arc solver; see DESIGN.md section 6, item 8.

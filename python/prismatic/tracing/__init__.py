@@ -1,4 +1,6 @@
-"""Finding apertures (fibre traces, slits) in flat-field images.
+"""Finding apertures (fiber traces, slits) in flat-field images.
+
+::
 
     from prismatic.tracing import find_apertures
     aps = find_apertures(flat)

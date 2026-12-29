@@ -33,21 +33,62 @@ REJECTED = 4    # some pixels rejected as outliers
 class Spectrum:
     """One extracted spectrum.
 
+    Parameters
+    ----------
+    id : object
+        Aperture id.
+    s : ndarray
+        Sample centers along the trace (pixels).
+    flux : ndarray
+        Counts in each sample (NaN where undefined).
+    ivar : ndarray
+        Inverse variance of `flux` (0 where undefined).
+    mask : ndarray of int
+        Bit mask: 1 no data, 2 partial coverage, 4 outliers rejected.
+    coverage : ndarray
+        Fraction of each sample's profile on good pixels.
+    sky : ndarray, optional
+        Sky surface brightness on the centerline (counts/pixel), if fitted.
+    wave : ndarray, optional
+        Wavelength at `s`, if the aperture has a wavelength solution.
+    meta : dict, optional
+        Extra information (e.g. the aperture kind).
+    width : ndarray, optional
+        Sample widths in s.  Default is 1 for every sample.
+
     Attributes
     ----------
-    id : aperture id
-    s : sample centres along the trace (pixels)
-    width : sample widths in s (the sample covers s - width/2 .. s + width/2)
-    flux : counts in each sample
-    ivar : inverse variance of flux (0 where undefined)
-    mask : bit mask (1 no data, 2 partial coverage, 4 outliers rejected)
-    coverage : fraction of each sample's profile on good pixels
-    sky : sky surface brightness on the centreline (counts/pixel), if fitted
-    wave : wavelength at s, if the aperture has a wavelength solution
+    id : object
+        Aperture id.
+    s : ndarray
+        Sample centers along the trace (pixels).
+    width : ndarray
+        Sample widths in s (the sample covers s - width/2 .. s + width/2).
+    flux : ndarray
+        Counts in each sample.
+    ivar : ndarray
+        Inverse variance of flux (0 where undefined).
+    mask : ndarray of int
+        Bit mask (1 no data, 2 partial coverage, 4 outliers rejected).
+    coverage : ndarray
+        Fraction of each sample's profile on good pixels.
+    sky : ndarray or None
+        Sky surface brightness on the centerline (counts/pixel), if fitted.
+    wave : ndarray or None
+        Wavelength at s, if the aperture has a wavelength solution.
+    meta : dict
+        Extra information.
     """
 
     def __init__(self, id, s, flux, ivar, mask, coverage, sky=None, wave=None, meta=None,
                  width=None):
+        """Store the arrays; see the class docstring.
+
+        Parameters
+        ----------
+        id, s, flux, ivar, mask, coverage, sky, wave, meta, width
+            See the class docstring.
+        """
         self.id = id
         self.s = s
         self.width = np.ones_like(s) if width is None else width
@@ -61,13 +102,35 @@ class Spectrum:
 
     @property
     def err(self):
+        """Flux errors.
+
+        Returns
+        -------
+        err : ndarray
+            ``1/sqrt(ivar)``, inf where ivar is 0.
+        """
         with np.errstate(divide='ignore'):
             return np.where(self.ivar > 0, 1/np.sqrt(np.where(self.ivar > 0, self.ivar, 1)), np.inf)
 
     def __len__(self):
+        """Number of samples.
+
+        Returns
+        -------
+        n : int
+            Length of `flux`.
+        """
         return self.flux.size
 
     def to_table(self):
+        """The spectrum as a table.
+
+        Returns
+        -------
+        table : astropy.table.Table
+            Columns s, width, wave (if set), flux, err, ivar, mask, coverage and
+            sky (if set); ``meta['APID']`` is the aperture id as a string.
+        """
         from astropy.table import Table
         t = Table()
         t['s'] = self.s
@@ -85,15 +148,54 @@ class Spectrum:
         return t
 
     def __repr__(self):
+        """Short description with the id, length and median S/N.
+
+        Returns
+        -------
+        text : str
+            Representation string.
+        """
         good = self.ivar > 0
         snr = np.median(self.flux[good]*np.sqrt(self.ivar[good])) if np.any(good) else 0
         return 'Spectrum(id={!r}, n={:d}, median S/N={:.1f})'.format(self.id, len(self), snr)
 
 
 class Extraction:
-    """Result of extract(): spectra, model and residual images, diagnostics."""
+    """Result of :func:`extract`: spectra, model and residual images, diagnostics.
+
+    Indexing and iteration go over the spectra.
+
+    Parameters
+    ----------
+    spectra : list of Spectrum
+        One spectrum per aperture.
+    model : ndarray
+        Model image (for 'boxcar', the sky model only).
+    residual : ndarray
+        Image minus model.
+    rejected : ndarray of bool
+        Pixels rejected as outliers.
+    ivar : ndarray
+        Inverse-variance image used.
+    method : str
+        Extraction method.
+    settings : dict
+        Options the extraction was run with.
+
+    Attributes
+    ----------
+    spectra, model, residual, rejected, ivar, method, settings
+        As the parameters.
+    """
 
     def __init__(self, spectra, model, residual, rejected, ivar, method, settings):
+        """Store the results; see the class docstring.
+
+        Parameters
+        ----------
+        spectra, model, residual, rejected, ivar, method, settings
+            See the class docstring.
+        """
         self.spectra = spectra
         self.model = model
         self.residual = residual
@@ -103,20 +205,60 @@ class Extraction:
         self.settings = settings
 
     def __len__(self):
+        """Number of spectra.
+
+        Returns
+        -------
+        n : int
+            Number of spectra.
+        """
         return len(self.spectra)
 
     def __getitem__(self, i):
+        """Spectrum `i`.
+
+        Parameters
+        ----------
+        i : int or slice
+            Index into the spectra.
+
+        Returns
+        -------
+        spectrum : Spectrum or list of Spectrum
+            The selected spectrum (or spectra).
+        """
         return self.spectra[i]
 
     def __iter__(self):
+        """Iterate over the spectra.
+
+        Returns
+        -------
+        it : iterator
+            Iterator over the Spectrum objects.
+        """
         return iter(self.spectra)
 
     def chi(self):
-        """Residual / sigma image (0 on masked pixels)."""
+        """Residual / sigma image (0 on masked and rejected pixels).
+
+        Returns
+        -------
+        chi : ndarray
+            ``residual*sqrt(ivar)``, zeroed where rejected.
+        """
         return self.residual*np.sqrt(self.ivar)*(~self.rejected)
 
     def flux_array(self):
-        """(naperture, nsample) arrays of flux and ivar, padded with NaN / 0."""
+        """Flux and ivar as 2D arrays, padded with NaN / 0.
+
+        Returns
+        -------
+        flux : ndarray, shape (naperture, nsample)
+            Fluxes; NaN beyond the end of shorter spectra.
+        ivar : ndarray, shape (naperture, nsample)
+            Inverse variances; 0 beyond the end of shorter spectra.
+        """
         n = max(len(s) for s in self.spectra)
         f = np.full((len(self), n), np.nan)
         iv = np.zeros((len(self), n))
@@ -126,7 +268,18 @@ class Extraction:
         return f, iv
 
     def write(self, filename, overwrite=False):
-        """FITS file: one binary-table HDU per spectrum, plus model and residual."""
+        """Write a FITS file: one binary-table HDU per spectrum, plus model and residual.
+
+        The tables are named ``SPEC<id>`` and are followed by the ``MODEL``,
+        ``RESID`` and ``REJECTED`` images.
+
+        Parameters
+        ----------
+        filename : str
+            Output file name.
+        overwrite : bool, optional
+            Overwrite an existing file.  Default is False.
+        """
         from astropy.io import fits
         hdus = [fits.PrimaryHDU()]
         hdus[0].header['ORIGIN'] = 'prismatic'
@@ -142,14 +295,38 @@ class Extraction:
         fits.HDUList(hdus).writeto(filename, overwrite=overwrite)
 
     def __repr__(self):
+        """Short description with the number of spectra and the method.
+
+        Returns
+        -------
+        text : str
+            Representation string.
+        """
         return 'Extraction({:d} spectra, method={!r})'.format(len(self), self.method)
 
 
 def estimate_errors(image, apertures=None, gain=1.0, readnoise=None):
     """Rough error image when none is given: Poisson (with `gain`) plus read noise.
 
-    The read noise, if not given, is estimated robustly from the pixels
-    outside every aperture (or from the whole image).
+    The read noise, if not given, is estimated robustly (scaled median absolute
+    deviation) from the pixels more than 3 pixels outside every aperture, or
+    from the whole image if fewer than 100 such pixels remain.
+
+    Parameters
+    ----------
+    image : 2D array_like
+        Image in counts.
+    apertures : iterable of Aperture, optional
+        Apertures whose pixels are excluded from the read-noise estimate.
+    gain : float, optional
+        Gain (electrons per count) for the Poisson term.  Default is 1.0.
+    readnoise : float, optional
+        Read noise in counts.  Estimated if not given.
+
+    Returns
+    -------
+    err : ndarray
+        ``sqrt(max(image, 0)/gain + readnoise**2)``.
     """
     im = np.asarray(image, float)
     if readnoise is None:
@@ -166,6 +343,20 @@ def estimate_errors(image, apertures=None, gain=1.0, readnoise=None):
 
 
 def _as_apertureset(apertures, shape):
+    """Wrap apertures in an ApertureSet.
+
+    Parameters
+    ----------
+    apertures : ApertureSet, Aperture or iterable of Aperture
+        The apertures.
+    shape : tuple of int
+        Image shape.
+
+    Returns
+    -------
+    aps : ApertureSet
+        `apertures` itself if it already is one.
+    """
     if isinstance(apertures, ApertureSet):
         return apertures
     if isinstance(apertures, Aperture):
@@ -181,44 +372,67 @@ def extract(image, apertures, err=None, ivar=None, mask=None, method='joint',
 
     Parameters
     ----------
-    image : 2D array
-    apertures : ApertureSet, Aperture, or list of Apertures
-    err, ivar : 2D arrays, optional
-       Error or inverse-variance image.  If neither is given a rough error
-       image is made (Poisson with gain 1 plus a read noise estimated from the
-       pixels between apertures).
-    mask : 2D bool array, optional
-       True for bad pixels.
-    method : str
-       'boxcar', 'optimal' or 'joint' (see the module docstring).
-    ds : float or None
-       Sample spacing along the trace, in pixels.  Default (None): native
-       sampling, one sample per pixel column (or row) the trace crosses.
-    order : int
-       0: each sample is a box of width ds; 1: hat functions.
-    oversample : int
-       Sub-pixels per pixel side when building the model.
-    sky : bool
-       Fit a sky / local background with each aperture.
-    skypad : float
-       Pixels on each side of the aperture used for the sky.  For fibre
-       traces with no edges use a few pixels, so the background is measured
-       next to the trace.
-    sky_bkspace : float
-       Knot spacing of the sky B-spline in s (pixels).  Below 1 is fine for
-       tilted slits, whose pixels sample s finely.
-    sky_udeg : int
-       Degree of the sky's variation across the aperture.
-    window : float or (lower, upper), optional
-       Boxcar window in u; default the aperture's extent (edges, or the
-       profile's extent, e.g. 4 sigma).
+    image : 2D array_like
+        The image.
+    apertures : ApertureSet, Aperture or list of Aperture
+        Apertures to extract.
+    err : 2D array_like, optional
+        Error image.  Used only if `ivar` is not given.
+    ivar : 2D array_like, optional
+        Inverse-variance image.  If neither `err` nor `ivar` is given a rough
+        error image is made (:func:`estimate_errors`: Poisson with gain 1
+        plus a read noise estimated from the pixels between apertures).
+    mask : 2D array_like of bool, optional
+        True for bad pixels.
+    method : {'boxcar', 'optimal', 'joint'}, optional
+        Extraction method (see the module docstring).  Default is 'joint'.
+    ds : float, optional
+        Sample spacing along the trace, in pixels.  Default (None): native
+        sampling, one sample per pixel column (or row) the trace crosses.
+    order : int, optional
+        0: each sample is a box of width ds; 1: hat functions.  Default is 0.
+        Ignored for 'boxcar'.
+    oversample : int, optional
+        Sub-pixels per pixel side when building the model.  Default is 5.
+    sky : bool, optional
+        Fit a sky / local background with each aperture.  Default is False.
+    skypad : float, optional
+        Pixels on each side of the aperture used for the sky.  For fiber
+        traces with no edges use a few pixels, so the background is measured
+        next to the trace.  Default is 0.0.
+    sky_bkspace : float, optional
+        Knot spacing of the sky B-spline in s (pixels).  Below 1 is fine for
+        tilted slits, whose pixels sample s finely.  Default is 1.0.
+    sky_udeg : int, optional
+        Degree of the sky's variation across the aperture.  Default is 0.
+    window : float or tuple of float, optional
+        Boxcar window in u, as a half-width or (lower, upper).  Default is the
+        aperture's extent (edges, or the profile's extent, e.g. 4 sigma).
+        Used only for 'boxcar'.
     reject : bool, optional
-       Outlier rejection; default on for 'optimal' and 'joint'.
-    tile, margin, maxap : solver tiling (see prismatic.extract.solve).
+        Outlier rejection.  Default is on for 'optimal' and 'joint', off for
+        'boxcar'.
+    nsigma : float, optional
+        Rejection threshold, in sigma.  Default is 5.0.
+    niter : int, optional
+        Maximum number of rejection iterations.  Default is 3.
+    tile : int, optional
+        Solver tile size in samples (see :func:`prismatic.extract.solve.solve`).
+        Default is 128.
+    margin : int, optional
+        Solver tile margin in samples.  Default is 16.
+    maxap : int, optional
+        Largest number of apertures solved together.  Default is 12.
 
     Returns
     -------
-    Extraction
+    extraction : Extraction
+        Spectra, model and residual images, and the settings used.
+
+    Raises
+    ------
+    ValueError
+        If `method` is not one of the three allowed values.
     """
     im = np.asarray(image, float)
     shape = im.shape
@@ -292,6 +506,21 @@ def extract(image, apertures, err=None, ivar=None, mask=None, method='joint',
 
 
 def _window(ap, window):
+    """Boxcar window (lower, upper) in u for an aperture.
+
+    Parameters
+    ----------
+    ap : Aperture
+        The aperture.
+    window : float, tuple of float or None
+        Half-width, (lower, upper), or None for the aperture's full extent
+        (the widest extent over 9 points along it).
+
+    Returns
+    -------
+    lower, upper : float
+        Window limits in u.
+    """
     if window is None:
         lo, hi = ap.extent(np.linspace(0, ap.length, 9))
         return float(np.min(lo)), float(np.max(hi))
@@ -307,6 +536,37 @@ def _boxcar(im, ivar, aps, ds=None, oversample=5, window=None, sky=False, skypad
     If sky=True the sky model is first fitted (inverse-variance weighted) to
     the pixels of the sky region that lie outside the window, and subtracted.
     Bad pixels contribute nothing; their share shows up as coverage < 1.
+
+    Parameters
+    ----------
+    im : ndarray
+        Image.
+    ivar : ndarray
+        Inverse-variance image (0 for bad pixels).
+    aps : ApertureSet
+        Apertures.
+    ds : float, optional
+        Sample spacing along the trace.  Default is native sampling.
+    oversample : int, optional
+        Sub-pixels per pixel side.  Default is 5.
+    window : float or tuple of float, optional
+        Boxcar window (see :func:`_window`).
+    sky : bool, optional
+        Fit and subtract a sky.  Default is False.
+    skypad : float, optional
+        Sky padding on each side of the aperture, in pixels.  Default is 0.0.
+    sky_bkspace : float, optional
+        Sky B-spline knot spacing.  Default is 1.0.
+    sky_udeg : int, optional
+        Degree of the sky across the aperture.  Default is 0.
+    tile, margin, maxap : int, optional
+        Solver tiling for the sky fit.  Defaults are 128, 16 and 12.
+
+    Returns
+    -------
+    extraction : Extraction
+        The spectra.  Its model is the sky model (zero without sky) and no
+        pixels are marked rejected.
     """
     shape = im.shape
     good = ivar > 0

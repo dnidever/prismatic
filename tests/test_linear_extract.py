@@ -115,7 +115,7 @@ def test_optimal_beats_boxcar_for_aligned_trace(rendered):
 # --- several apertures ----------------------------------------------------------
 
 @pytest.fixture(scope='module')
-def fibres():
+def fibers():
     shape = (100, 300)
     rng = np.random.default_rng(2)
     fs = [(lambda a: (lambda s: a*(1 + 0.5*np.sin(s/(15 + a/200)))))(a)
@@ -128,22 +128,22 @@ def fibres():
     return aps, fs, img, noise
 
 
-def test_joint_extraction_of_overlapping_fibres(fibres):
-    aps, fs, img, noise = fibres
+def test_joint_extraction_of_overlapping_fibers(fibers):
+    aps, fs, img, noise = fibers
     assert len(aps.overlaps()) >= 3
     ex = extract(img, aps, err=noise, method='joint')
     for sp, f in zip(ex, fs):
         m, s = chi_stats(sp, f, trim=3)
         assert abs(m) < 0.2 and 0.85 < s < 1.15
     assert ex.rejected.sum() == 0
-    # one at a time (Horne-like) is biased by the neighbours' light
+    # one at a time (Horne-like) is biased by the neighbors' light
     ex1 = extract(img, aps, err=noise, method='optimal', reject=False)
     m, s = chi_stats(ex1[0], fs[0], trim=3)
     assert abs(m) > 1 or s > 1.5
 
 
-def test_tiles_match_single_solve(fibres):
-    aps, fs, img, noise = fibres
+def test_tiles_match_single_solve(fibers):
+    aps, fs, img, noise = fibers
     a = extract(img, aps, err=noise, tile=40, margin=10, maxap=1)
     b = extract(img, aps, err=noise, tile=10000, maxap=100)
     assert a.settings['ntiles'] > b.settings['ntiles'] == 1
@@ -152,15 +152,15 @@ def test_tiles_match_single_solve(fibres):
         assert np.allclose(sa.ivar, sb.ivar, rtol=1e-5)
 
 
-def test_cosmic_rays_rejected(fibres):
-    aps, fs, img, noise = fibres
+def test_cosmic_rays_rejected(fibers):
+    aps, fs, img, noise = fibers
     rng = np.random.default_rng(11)
     img2 = img.copy()
     ys = rng.integers(25, 50, 30)
     xs = rng.integers(10, 290, 30)
     img2[ys, xs] += 5000
     ex = extract(img2, aps, err=noise, method='joint')
-    used = aps.labels(img.shape) != -1          # CRs on pixels that are modelled
+    used = aps.labels(img.shape) != -1          # CRs on pixels that are modeled
     assert used[ys, xs].sum() > 20
     assert np.all(ex.rejected[ys, xs][used[ys, xs]])
     for sp, f in zip(ex, fs):
@@ -168,8 +168,8 @@ def test_cosmic_rays_rejected(fibres):
         assert np.max(np.abs(z)) < 5
 
 
-def test_masked_pixels(fibres):
-    aps, fs, img, noise = fibres
+def test_masked_pixels(fibers):
+    aps, fs, img, noise = fibers
     mask = np.zeros(img.shape, bool)
     mask[:, 140:143] = True          # three dead columns
     ex = extract(img, aps, err=noise, mask=mask)
@@ -253,9 +253,9 @@ def test_estimate_errors():
     assert np.all(np.isfinite(ex[0].flux[2:-2]))
 
 
-def test_write(tmp_path, fibres):
+def test_write(tmp_path, fibers):
     from astropy.io import fits
-    aps, fs, img, noise = fibres
+    aps, fs, img, noise = fibers
     ex = extract(img, aps, err=noise)
     fn = tmp_path / 'spec.fits'
     ex.write(str(fn))

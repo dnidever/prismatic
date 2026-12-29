@@ -1,8 +1,8 @@
 """Raw frames: pixels plus whatever the header says, read lazily.
 
-Header keywords are hints, never requirements: `Frame` records what it can
-find under the common names (EXPTIME/EXPOSURE/ITIME, IMAGETYP/OBSTYPE/...,
-DATE-OBS/MJD-OBS) and leaves the rest as None.
+Header keywords are hints, never requirements: :class:`Frame` records what
+it can find under the common names (EXPTIME/EXPOSURE/ITIME,
+IMAGETYP/OBSTYPE/..., DATE-OBS/MJD-OBS) and leaves the rest as None.
 """
 
 import os
@@ -28,7 +28,24 @@ _TYPE_WORDS = [
 
 
 def header_type(value):
-    """Map a header type string to one of our frame types (or None)."""
+    """Map a header type string to one of our frame types.
+
+    The string is matched (in upper case) against word lists, flats first
+    so that ``'LAMP FLAT'`` does not become an arc, then bias, dark,
+    standard, arc and science.
+
+    Parameters
+    ----------
+    value : object
+        The header value, e.g. ``'Comp'`` or ``'OBJECT'``.
+
+    Returns
+    -------
+    str or None
+        ``'bias'``, ``'dark'``, ``'flat'``, ``'arc'``, ``'science'`` or
+        ``'standard'``, or None if `value` is None, empty or not
+        recognized.
+    """
     if value is None:
         return None
     v = str(value).strip().upper()
@@ -45,18 +62,61 @@ def header_type(value):
 class Frame:
     """One raw exposure.
 
+    The header is read at once; the pixels are read on first use of
+    :attr:`data`.
+
+    Parameters
+    ----------
+    path : str
+        The FITS file.
+    hdu : int, optional
+        Image extension to use.  Default None (the first HDU with 2D
+        data).
+
     Attributes
     ----------
-    path, name : str
-    hdu : int           image extension used
-    header : Header
-    exptime : float or None
-    header_type : str or None   type suggested by the header (a hint)
-    date : str or None
+    path : str
+        The file path.
+    name : str
+        The file's base name.
+    hdu : int
+        Image extension used.
+    header : astropy.io.fits.Header
+        The primary header, extended with the image extension's header.
     shape : tuple
+        Shape of the image.
+    exptime : float or None
+        Exposure time from the first numeric exposure keyword.
+    header_type_raw : object or None
+        The raw value of the first type keyword found.
+    header_type : str or None
+        Type suggested by the header (a hint), from :func:`header_type`.
+    date : str or None
+        Observation date from the first date keyword found.
+    object : str or None
+        The OBJECT keyword.
+
+    Raises
+    ------
+    ValueError
+        If `hdu` is None and the file has no 2D image.
     """
 
     def __init__(self, path, hdu=None):
+        """Read the header of a raw frame.
+
+        Parameters
+        ----------
+        path : str
+            The FITS file.
+        hdu : int, optional
+            Image extension to use.  Default None (the first HDU with 2D data).
+
+        Raises
+        ------
+        ValueError
+            If `hdu` is None and the file has no 2D image.
+        """
         self.path = path
         self.name = os.path.basename(path)
         with fits.open(path, memmap=False) as hl:
@@ -82,7 +142,13 @@ class Frame:
 
     @property
     def data(self):
-        """Pixel values (float), read on first use."""
+        """Pixel values (float), read on first use.
+
+        Returns
+        -------
+        numpy.ndarray
+            The image as a float array.
+        """
         if self._data is None:
             self._data = fits.getdata(self.path, self.hdu).astype(float)
         return self._data
@@ -92,11 +158,30 @@ class Frame:
         self._data = None
 
     def __repr__(self):
+        """Return a short description of the frame.
+
+        Returns
+        -------
+        str
+            Name, shape, exposure time and header type.
+        """
         return 'Frame({:s}, {}, exptime={}, header_type={})'.format(
             self.name, self.shape, self.exptime, self.header_type)
 
 
 def _isnum(v):
+    """Check whether a value converts to float.
+
+    Parameters
+    ----------
+    v : object
+        The value.
+
+    Returns
+    -------
+    bool
+        True if ``float(v)`` succeeds.
+    """
     try:
         float(v)
         return True
@@ -105,10 +190,23 @@ def _isnum(v):
 
 
 def read_frames(source, pattern=('*.fits', '*.fit', '*.fts', '*.fits.gz', '*.fits.fz')):
-    """Frames from a directory, a glob pattern, or a list of paths.
+    """Read frames from a directory, a glob pattern, or a list of paths.
 
     Files that are not readable FITS images are skipped.  Frames are sorted
-    by observation date when all have one, otherwise by name.
+    by observation date (then name) when all have one, otherwise by name.
+
+    Parameters
+    ----------
+    source : str or list of str
+        A directory, a glob pattern, or a list (or tuple) of file paths.
+    pattern : tuple of str, optional
+        File patterns searched when `source` is a directory.  Default
+        ``('*.fits', '*.fit', '*.fts', '*.fits.gz', '*.fits.fz')``.
+
+    Returns
+    -------
+    list of Frame
+        The frames, sorted.
     """
     if isinstance(source, (list, tuple)):
         paths = list(source)

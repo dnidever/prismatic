@@ -8,7 +8,7 @@ Prismatic
 
 Prismatic turns raw spectroscopic exposures into extracted, wavelength-calibrated
 spectra with **no setup**. It is meant for nearly any spectrograph: single slit,
-multislit masks and slitlets, and fibres. Echelle and slitless data are planned.
+multislit masks and slitlets, and fibers. Echelle and slitless data are planned.
 
 Point it at a directory of raw frames. Prismatic then:
 
@@ -16,7 +16,7 @@ Point it at a directory of raw frames. Prismatic then:
 * sorts the frames into bias, dark, flat, arc, science and standard from the
   pixels (header keywords are only a cross-check);
 * finds the dispersion axis and groups frames by instrument setup;
-* traces the fibres or slits in the flats, and measures slit tilts in the arcs;
+* traces the fibers or slits in the flats, and measures slit tilts in the arcs;
 * solves the wavelength scale blind from a lamp line list
   ("astrometry.net for arcs");
 * extracts the spectra with one weighted linear model of the image, with the sky

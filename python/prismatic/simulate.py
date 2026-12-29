@@ -1,16 +1,18 @@
 """Synthetic raw data: a night of calibration and science frames.
 
-`simulate_night` writes FITS files the way a spectrograph would. They have:
+:func:`simulate_night` writes FITS files the way a spectrograph would.
+They have:
+
 - an overscan strip and a bias level;
 - gain and read noise;
 - dark current and hot pixels;
 - cosmic rays that scale with exposure time;
-- fibre or slit apertures with wavelength-dependent flats;
+- fiber or slit apertures with wavelength-dependent flats;
 - arcs from a (random) lamp line list;
 - science frames with sky lines and objects.
 
-These are used to test the automatic layer. They are also a quick way to
-try Prismatic without real data.
+These are used to test the automatic layer.  They are also a quick way to
+try Prismatic without real data::
 
     truth = simulate_night('night/', kind='fiber')
     result = prismatic.reduce('night/', linelist=truth['linelist'])
@@ -27,7 +29,28 @@ __all__ = ['simulate_night', 'random_lamp']
 
 
 def random_lamp(n=600, wmin=3500.0, wmax=9500.0, seed=21):
-    """A random 'lamp' line list: (wavelengths, relative strengths)."""
+    """Make a random "lamp" line list.
+
+    Wavelengths are uniform in ``[wmin, wmax]``; strengths follow a Pareto
+    distribution (shape 1.2) plus 0.05, so a few lines are much stronger
+    than the rest.
+
+    Parameters
+    ----------
+    n : int, optional
+        Number of lines.  Default 600.
+    wmin, wmax : float, optional
+        Wavelength range.  Defaults 3500.0 and 9500.0.
+    seed : int, optional
+        Random seed.  Default 21.
+
+    Returns
+    -------
+    w : numpy.ndarray
+        Line wavelengths, sorted.
+    s : numpy.ndarray
+        Relative line strengths.
+    """
     rng = np.random.default_rng(seed)
     w = np.sort(rng.uniform(wmin, wmax, n))
     s = rng.pareto(1.2, n) + 0.05
@@ -35,6 +58,26 @@ def random_lamp(n=600, wmin=3500.0, wmax=9500.0, seed=21):
 
 
 def _line_spectrum(lam, wave, strength, sigma_lam):
+    """Sum of unit-area Gaussian lines on a wavelength grid.
+
+    Only lines within 5 sigma of the grid are added.
+
+    Parameters
+    ----------
+    lam : numpy.ndarray
+        Wavelength grid.
+    wave : numpy.ndarray
+        Line wavelengths.
+    strength : numpy.ndarray
+        Line strengths (the area of each Gaussian).
+    sigma_lam : float
+        Gaussian sigma, in wavelength units.
+
+    Returns
+    -------
+    numpy.ndarray
+        The spectrum on `lam`.
+    """
     out = np.zeros_like(lam)
     sel = (wave > lam.min() - 5*sigma_lam) & (wave < lam.max() + 5*sigma_lam)
     for w, s in zip(wave[sel], strength[sel]):
@@ -49,33 +92,70 @@ def simulate_night(outdir, kind='fiber', shape=(256, 1024), naper=8, seed=0,
                    lam0=6200.0, disp=0.6, prefix='r', oversample=4):
     """Write a synthetic night of raw frames to `outdir`.
 
+    The frames are written in the order biases, darks, flats, arcs,
+    science frames, standards, as ``<prefix>0001.fits`` and so on.  Each
+    image is the light-sensitive area plus an overscan strip on the right,
+    in ADU, rounded and clipped to 0-65535.
+
     Parameters
     ----------
-    kind : 'fiber' or 'slit'
-       Fibres (narrow Gaussian traces) or a slit mask (slitlets with tilted
-       lines and objects inside).
-    shape : (ny, nx)
-       Size of the light-sensitive area (the overscan is added to the right).
-    naper : int
-       Number of fibres or slitlets.
-    headers : 'full', 'partial' or 'none'
-       'full' writes IMAGETYP/OBJECT; 'partial' only EXPTIME; 'none' writes
-       no type, exposure or object keys at all.
+    outdir : str
+        Output directory (created if needed).
+    kind : {'fiber', 'slit'}, optional
+        Fibers (narrow Gaussian traces) or a slit mask (slitlets with
+        tilted lines and objects inside).  Default 'fiber'.
+    shape : tuple of int, optional
+        ``(ny, nx)`` size of the light-sensitive area (the overscan is
+        added to the right).  Default (256, 1024).
+    naper : int, optional
+        Number of fibers or slitlets.  Default 8.
+    seed : int, optional
+        Random seed.  Default 0.
+    nbias, ndark, nflat, narc, nsci, nstd : int, optional
+        Number of bias, dark, flat, arc, science and standard frames.
+        Defaults 5, 2, 3, 2, 3, 1.
+    headers : {'full', 'partial', 'none'}, optional
+        'full' writes IMAGETYP/OBJECT; 'partial' only EXPTIME; 'none'
+        writes no type, exposure or object keys at all.  Default 'full'.
     wrong_header : int, optional
-       Index of a frame whose IMAGETYP is deliberately wrong.
-    cr_rate : float
-       Cosmic rays per second per million pixels.
-    lam0, disp : float
-       Central wavelength and dispersion (A/pixel) of the spectra.
+        Index of a frame whose IMAGETYP is deliberately wrong.  Default
+        None.
+    overscan : int, optional
+        Width of the overscan strip in pixels.  Default 24.
+    bias_level : float, optional
+        Bias level in ADU.  Default 1000.0.
+    gain : float, optional
+        Gain in electrons per ADU.  Default 1.5.
+    readnoise : float, optional
+        Read noise in electrons.  Default 4.0.
+    dark_current : float, optional
+        Dark current in electrons per second per pixel.  Default 0.003.
+    cr_rate : float, optional
+        Cosmic rays per second per million pixels.  Default 0.4.
+    lam0 : float, optional
+        Central wavelength of the spectra.  Default 6200.0.
+    disp : float, optional
+        Dispersion in A per pixel.  Default 0.6.
+    prefix : str, optional
+        File name prefix.  Default 'r'.
+    oversample : int, optional
+        Subpixel oversampling used to render the apertures.  Default 4.
 
     Returns
     -------
     truth : dict
-       files and true types, wavelength solution, line list, aperture
-       positions, detector parameters.  Also written to truth.json.
+        Files and true types, wavelength solution, line list, aperture
+        positions, detector parameters.  Also written to ``truth.json``.
+        Two entries are added that are not in the file: ``'lam_of_x'``
+        (the wavelength function ``lam_of_x(x, shift)``) and
+        ``'aperture_objects'`` (the aperture objects used).
 
+    Notes
+    -----
     Light levels are per pixel (flats ~20000 e, strong arc lines ~10^4 e,
-    sky ~50 e continuum in 900 s), so fibres and slits look alike in counts.
+    sky ~50 e continuum in 900 s), so fibers and slits look alike in
+    counts.  In fiber mode every fourth fiber (index 3, 7, ...) is a sky
+    fiber with no object.
     """
     rng = np.random.default_rng(seed)
     os.makedirs(outdir, exist_ok=True)
@@ -88,6 +168,7 @@ def simulate_night(outdir, kind='fiber', shape=(256, 1024), naper=8, seed=0,
 
     # wavelength along x, the same function for all apertures up to a shift
     def lam_of_x(x, shift):
+        """Wavelength at column `x` of an aperture shifted by `shift` pixels."""
         t = (x + shift - nx/2)/(nx/2)
         return lam0 + disp*(nx/2)*(t - 0.04*t**2 + 0.01*t**3)
 
@@ -118,6 +199,7 @@ def simulate_night(outdir, kind='fiber', shape=(256, 1024), naper=8, seed=0,
         thr = np.ones(naper)
 
     def flux_fn(ap, shift, spec_of_lam):
+        """Interpolator of a spectrum along an aperture, as a function of arc length."""
         sg = np.linspace(-2, ap.length + 2, int(ap.length*2) + 10)
         xg, _ = ap.centerline(np.clip(sg, 0, ap.length))
         xg = np.where(sg < 0, xg + sg, np.where(sg > ap.length, xg + sg - ap.length, xg))
@@ -127,15 +209,19 @@ def simulate_night(outdir, kind='fiber', shape=(256, 1024), naper=8, seed=0,
     sig_lam = 2.5/2.355*disp
 
     def lampspec(lam):          # quartz: smooth, red-rising
+        """Quartz lamp spectrum (smooth, rising to the red)."""
         return 2500.0*(lam/6000.0)**1.5*np.exp(-((lam - 6800)/3500)**2)
 
     def arcspec(lam):
+        """Arc lamp spectrum."""
         return 1500.0*disp*_line_spectrum(lam, linew, lines, sig_lam)
 
     def skyspec(lam):
+        """Sky spectrum: a flat continuum plus emission lines."""
         return 3.0 + 30.0*disp*_line_spectrum(lam, skyw, skys, sig_lam)
 
     def objspec(lam, amp):      # continuum with a few absorption lines
+        """Object spectrum: a continuum of amplitude `amp` with a few absorption lines."""
         a = np.ones_like(lam)
         for w in (4861.3, 5175.0, 5892.9, 6562.8, 8542.1, 8662.1):
             a -= 0.4*np.exp(-0.5*((lam - w)/3.0)**2)
@@ -144,12 +230,14 @@ def simulate_night(outdir, kind='fiber', shape=(256, 1024), naper=8, seed=0,
     def crosswidth(ap):
         # pixels across an aperture: spectra below are per pixel, so light
         # filling a wide slit is spread over more of them
+        """Width of an aperture across the dispersion, in pixels."""
         if kind == 'fiber':
-            # a fibre's total light does not depend on its image width
+            # a fiber's total light does not depend on its image width
             return np.sqrt(2*np.pi)*1.5
         return float(ap.upper(0.0) - ap.lower(0.0))
 
     def render(spec_of_lam, which=None, perpix=True):
+        """Render a spectrum into all apertures (or those in `which`) as an image."""
         im = np.zeros(shape)
         for i, (ap, sh) in enumerate(zip(apers, shifts)):
             if which is not None and i not in which:
@@ -166,7 +254,7 @@ def simulate_night(outdir, kind='fiber', shape=(256, 1024), naper=8, seed=0,
     obj_info = []
     for i, (ap, sh) in enumerate(zip(apers, shifts)):
         if kind == 'fiber':
-            if i % 4 == 3:          # sky fibres
+            if i % 4 == 3:          # sky fibers
                 obj_info.append(None)
                 continue
             prof_ap = ap
@@ -251,5 +339,17 @@ def simulate_night(outdir, kind='fiber', shape=(256, 1024), naper=8, seed=0,
 
 
 def _mjd_to_iso(mjd):
+    """Convert a modified Julian date to an ISO time string.
+
+    Parameters
+    ----------
+    mjd : float
+        Modified Julian date.
+
+    Returns
+    -------
+    str
+        The time in ISO format (``YYYY-MM-DDThh:mm:ss.sss``).
+    """
     from astropy.time import Time
     return Time(mjd, format='mjd').isot

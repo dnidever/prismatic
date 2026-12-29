@@ -14,15 +14,15 @@ The automatic pipeline
    part plus hot pixels) and the gain from flat pairs.
 5. **Setups.** Frames are grouped by shape and by how alike their flats' cross
    profiles are.
-6. **Apertures.** The combined flat is traced into fibres or slits
+6. **Apertures.** The combined flat is traced into fibers or slits
    (see :doc:`tracing`).
 7. **Tilts.** For slits, the tilt of the lines of constant wavelength is measured
    in the combined arc.
 8. **Wavelengths.** The aperture with the most arc lines is solved blind. The
    others are transferred by cross-correlation, or solved blind if that fails
    (see :doc:`wavecal`).
-9. **Flat field.** Fibre throughputs come from the flat.
-10. **Extraction.** Fibre frames use the joint extraction, followed by the sky
+9. **Flat field.** Fiber throughputs come from the flat.
+10. **Extraction.** Fiber frames use the joint extraction, followed by the sky
     subtraction. In slits, an object is found and extracted optimally with the sky
     fitted.
 
@@ -90,12 +90,12 @@ Products
 ``frames.ecsv``
     The frame table.
 ``apertures_setupN.fits``
-    The apertures of each setup: centrelines, edges, profiles, tilts and
+    The apertures of each setup: centerlines, edges, profiles, tilts and
     wavelength solutions.
 ``spec_<frame>.fits``
     Extracted spectra, one extension per aperture.
 ``skysub_<frame>.fits``
-    Fibre spectra after the throughput correction and sky subtraction.
+    Fiber spectra after the throughput correction and sky subtraction.
 
 All pixel positions are relative to the data section (the detector with the
 overscan removed). Its origin is ``R.detector['origin']``.

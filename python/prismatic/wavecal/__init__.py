@@ -11,8 +11,8 @@ The pieces: `find_lines` (detection and centroids), `solve_blind` (4-line
 codes matched against an index of the line list, grown and verified, with a
 false-alarm probability), `transfer_solution` (from one aperture to another
 by cross-correlation), `measure_tilt` (slit tilts) and `fit_lsf` (a
-Gauss-Hermite LSF whose Gaussian-fit centre is zero, so it agrees with
-the line centres that set the wavelengths).
+Gauss-Hermite LSF whose Gaussian-fit center is zero, so it agrees with
+the line centers that set the wavelengths).
 """
 
 from .lines import find_lines

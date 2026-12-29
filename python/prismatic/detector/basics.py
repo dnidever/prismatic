@@ -4,11 +4,11 @@ None of these need header keywords.
 
 - **Overscan**: a strip at a detector edge that stays at the bias level even
   in the brightest frame, with the scatter of read noise, next to a region
-  that is lit. It is found on the frame with the most light.
+  that is lit.  It is found on the frame with the most light.
 - **Read noise**: the scatter of the difference of two bias frames, divided
   by sqrt(2).
-- **Gain**: from pairs of flats (photon transfer). In boxes over the lit
-  area, the variance of the difference of the two flats is
+- **Gain**: from pairs of flats (photon transfer).  In bins of level over
+  the lit area, the variance of the difference of the two flats is
   2 (mean/g + rn^2), so g follows from a straight-line fit.
 """
 
@@ -20,6 +20,19 @@ __all__ = ['find_overscan', 'subtract_overscan', 'read_noise', 'measure_gain', '
 
 
 def _robust_std(a):
+    """Robust standard deviation from the median absolute deviation.
+
+    Parameters
+    ----------
+    a : array_like
+        Values; non-finite ones are ignored.
+
+    Returns
+    -------
+    float
+        ``1.4826*median(|a - median(a)|)``, or NaN if there are no finite
+        values.
+    """
     a = np.asarray(a, float)
     a = a[np.isfinite(a)]
     if a.size == 0:
@@ -30,26 +43,35 @@ def _robust_std(a):
 def find_overscan(image, maxfrac=0.2, nsig=8.0, others=None):
     """Find overscan/prescan strips at the edges of a bright frame.
 
+    Each of the four edges is checked: the 95th-percentile profile must
+    stay below ``level + nsig*sigma`` (from the outermost 3 columns or
+    rows) for at least 4 pixels and less than `maxfrac` of the detector,
+    and the region next to it must be lit.
+
     Parameters
     ----------
-    image : 2D array
-       Preferably the frame with the most light (a flat).
-    maxfrac : float
-       Largest fraction of the detector a strip may take.
-    others : list of 2D arrays, optional
-       Other frames, ideally long exposures.  An unlit part of the detector
-       also stays at the bias level in a flat, but it collects cosmic rays
-       and hot pixels in long exposures, which an overscan never does.  With
-       `others`, a candidate strip is kept only if its rate of such hits is
-       far below that of the light-sensitive area.
+    image : array_like
+        2D image, preferably the frame with the most light (a flat).
+    maxfrac : float, optional
+        Largest fraction of the detector a strip may take.  Default 0.2.
+    nsig : float, optional
+        Threshold above the edge level, in units of its scatter, that
+        separates the strip from lit pixels.  Default 8.0.
+    others : list of array_like, optional
+        Other frames, ideally long exposures.  An unlit part of the detector
+        also stays at the bias level in a flat, but it collects cosmic rays
+        and hot pixels in long exposures, which an overscan never does.  With
+        `others`, a candidate strip is kept only if its rate of such hits is
+        far below that of the light-sensitive area.  Default None.
 
     Returns
     -------
     dict
-       'data': (slice_y, slice_x) of the light-sensitive area;
-       'overscan': list of (axis, slice) strips (axis 1 = columns at the left
-       or right edge, axis 0 = rows at the bottom or top);
-       'level', 'noise': bias level and read noise (ADU) in the strips.
+        ``'data'``: ``(slice_y, slice_x)`` of the light-sensitive area;
+        ``'overscan'``: list of ``(axis, slice)`` strips (axis 1 = columns at
+        the left or right edge, axis 0 = rows at the bottom or top);
+        ``'level'``, ``'noise'``: median bias level and read noise (ADU) of
+        the strips, or None if no strip was found.
     """
     im = np.asarray(image, float)
     ny, nx = im.shape
@@ -121,12 +143,33 @@ def find_overscan(image, maxfrac=0.2, nsig=8.0, others=None):
 def _overscan_width(others, axis, side, k, sig, thresh=15.0):
     """Width of the part of an edge strip that never collects cosmic rays.
 
-    Cosmic rays are found in each frame with `cosmic_ray_mask`, so lit
-    structure (traces, lines) does not count.
-    Unlit detector pixels collect them at the rate of the lit area next to
-    the strip; overscan pixels never do.  Returns the width of the outer
-    run of columns with no hits, None if there are too few cosmic rays to
-    tell, or 0 if the strip is all detector.
+    Cosmic rays are found in each frame with :func:`cosmic_ray_mask`, so
+    lit structure (traces, lines) does not count.  Unlit detector pixels
+    collect them at the rate of the lit area next to the strip; overscan
+    pixels never do.
+
+    Parameters
+    ----------
+    others : list of array_like
+        The other frames (at least 3 are needed).
+    axis : int
+        1 for a strip of columns, 0 for a strip of rows.
+    side : {'low', 'high'}
+        Which edge of the detector.
+    k : int
+        Width of the candidate strip in pixels.
+    sig : float
+        Read noise (ADU) in the strip.
+    thresh : float, optional
+        Detection threshold of :func:`cosmic_ray_mask`, in sigma.  Default
+        15.0.
+
+    Returns
+    -------
+    int or None
+        The width of the outer run of columns with no hits, 0 if the strip
+        is all detector, or None if there are too few frames or cosmic rays
+        to tell.
     """
     st = np.array([np.asarray(o, float) for o in others])
     if st.shape[0] < 3:
@@ -161,7 +204,23 @@ def subtract_overscan(image, sections, smooth=15):
 
     Column strips (axis 1) give a level for every row, smoothed with a
     running median over `smooth` rows; row strips (axis 0) a level per
-    column.  With no strips the image is only cropped.
+    column (used only when there are no column strips).  With no strips
+    the image is only cropped.
+
+    Parameters
+    ----------
+    image : array_like
+        2D raw image.
+    sections : dict
+        Result of :func:`find_overscan`.
+    smooth : int, optional
+        Width of the running median.  Default 15; 0 or None for no
+        smoothing.
+
+    Returns
+    -------
+    numpy.ndarray
+        The overscan-subtracted light-sensitive area.
     """
     im = np.asarray(image, float)
     out = im.copy()
@@ -184,8 +243,23 @@ def subtract_overscan(image, sections, smooth=15):
 def combine(images, method='median', nsigma=4.0, scale=False):
     """Combine images with outlier rejection (cosmic rays).
 
-    method 'median' or 'mean' (a sigma-clipped mean around the median).
-    With scale=True, images are first scaled to a common median (flats).
+    Parameters
+    ----------
+    images : sequence of array_like
+        Images of the same shape.
+    method : {'median', 'mean'}, optional
+        The median, or a sigma-clipped mean around the median.  With fewer
+        than 3 images the mean is used.  Default 'median'.
+    nsigma : float, optional
+        Clipping threshold of the mean, in robust sigma.  Default 4.0.
+    scale : bool, optional
+        If True, images are first scaled to a common median (flats).
+        Default False.
+
+    Returns
+    -------
+    numpy.ndarray
+        The combined image (the single image if only one is given).
     """
     st = np.array([np.asarray(i, float) for i in images])
     if scale:
@@ -209,7 +283,21 @@ def combine(images, method='median', nsigma=4.0, scale=False):
 
 
 def read_noise(bias1, bias2):
-    """Read noise (ADU) from two bias frames."""
+    """Measure the read noise (ADU) from two bias frames.
+
+    A 4-sigma clipped standard deviation of the difference, corrected for
+    the clipping and divided by sqrt(2).
+
+    Parameters
+    ----------
+    bias1, bias2 : array_like
+        Two bias frames of the same shape.
+
+    Returns
+    -------
+    float
+        The read noise in ADU.
+    """
     d = np.asarray(bias1, float) - np.asarray(bias2, float)
     d = d[np.isfinite(d)]
     # clipped standard deviation (the MAD is biased for integer data)
@@ -227,14 +315,33 @@ def read_noise(bias1, bias2):
 
 
 def measure_gain(flat1, flat2, rn=0.0, nbins=20, minlevel=50.0):
-    """Gain (e-/ADU) from two bias-subtracted flats taken the same way.
+    """Measure the gain (e-/ADU) from two bias-subtracted flats taken the same way.
 
-    The lit pixels are binned by level m = (f1+f2)/2.  In each bin the
-    clipped variance of d = f1 - f2 is 2 (m/g + rn^2), so a straight-line
-    fit of var(d)/2 against m gives 1/g.  Structure in the flat cancels in
-    the difference, so fibre and slit flats work as well as uniform ones.
+    The second flat is first scaled to the first.  The lit pixels are
+    binned by level m = (f1+f2)/2.  In each bin the clipped variance of
+    d = f1 - f2 is 2 (m/g + rn^2), so a straight-line fit of var(d)/2
+    against m gives 1/g.  Structure in the flat cancels in the difference,
+    so fiber and slit flats work as well as uniform ones.
 
-    Returns (gain, number of pixels used).
+    Parameters
+    ----------
+    flat1, flat2 : array_like
+        The two flats.
+    rn : float, optional
+        Read noise in ADU.  Not used by the fit (the intercept absorbs it).
+        Default 0.0.
+    nbins : int, optional
+        Number of level bins.  Default 20.
+    minlevel : float, optional
+        Lowest mean level (ADU) of a lit pixel.  Default 50.0.
+
+    Returns
+    -------
+    gain : float or None
+        The gain, or None if there are fewer than 200 lit pixels, fewer
+        than 3 usable bins, or the slope is not positive.
+    npix : int
+        Number of lit pixels.
     """
     f1 = np.asarray(flat1, float)
     f2 = np.asarray(flat2, float)
@@ -273,13 +380,29 @@ def measure_gain(flat1, flat2, rn=0.0, nbins=20, minlevel=50.0):
 def cosmic_ray_mask(image, err, nsigma=6.0, contrast=2.0):
     """Mark sharp positive outliers (cosmic rays) in a single frame.
 
-    A pixel is flagged if it is nsigma errors above its 5x5 median and, in
-    at least one of the four directions (along rows, columns, diagonals),
-    more than `contrast` times as bright (above the local background) as the
-    brighter of its two neighbours.  A resolved line, trace or slit edge has
-    a neighbour above half its peak in every direction, so it is kept; a
-    cosmic ray, even a track, has a direction across it where both
-    neighbours are dark.
+    A pixel is flagged if it is `nsigma` errors above its 5x5 median and,
+    in at least two of the four directions (along rows, columns,
+    diagonals), more than `contrast` times as bright (above the local
+    background, a 10th percentile over 7x7) as the brighter of its two
+    neighbors.  A resolved line, trace or slit edge has a neighbor above
+    half its peak in all but at most one direction, so it is kept; a cosmic
+    ray, even a short track, is dark across it in at least two directions.
+
+    Parameters
+    ----------
+    image : array_like
+        2D image.
+    err : numpy.ndarray
+        Per-pixel error; pixels with ``err <= 0`` are never flagged.
+    nsigma : float, optional
+        Detection threshold above the local median, in errors.  Default 6.0.
+    contrast : float, optional
+        Required brightness ratio to the neighbors.  Default 2.0.
+
+    Returns
+    -------
+    numpy.ndarray of bool
+        True at cosmic-ray pixels.
     """
     im = np.asarray(image, float)
     med = median_filter(im, 5, mode='nearest')

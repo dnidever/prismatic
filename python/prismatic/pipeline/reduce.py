@@ -1,4 +1,6 @@
-"""`reduce`: from a directory of raw frames to extracted, wavelength-calibrated spectra.
+""":func:`reduce`: from a directory of raw frames to extracted, wavelength-calibrated spectra.
+
+::
 
     result = prismatic.reduce('night/', linelist=wavelengths)
     print(result.summary())
@@ -6,20 +8,22 @@
 
 The steps, each recorded in the decision log:
 
-1. Read every frame. Find the overscan from the pixels and subtract it.
+1. Read every frame.  Find the overscan from the pixels and subtract it.
 2. Classify the frames (bias, dark, flat, arc, science, standard) from
-   pixel features. The headers are only a cross-check.
+   pixel features.  The headers are only a cross-check.
 3. Detector basics: master bias, read noise from bias pairs, dark rate,
-   and gain from flat pairs (photon transfer). Header values are used only
+   and gain from flat pairs (photon transfer).  Header values are used only
    when the data cannot give them.
 4. Group the frames by setup, using where their light falls.
 5. For each setup:
-   - combine the flats and find the apertures (fibres or slits);
+
+   - combine the flats and find the apertures (fibers or slits);
    - combine the arcs, measure slit tilts, and extract arc spectra;
-   - solve the wavelengths blind, if a line list is given. The first
+   - solve the wavelengths blind, if a line list is given.  The first
      reliable aperture gives priors for the rest.
-6. Extract the science and standard frames. Fibres use the joint
-   extraction. Slits use an object found in each slit, extracted
+
+6. Extract the science and standard frames.  Fibers use the joint
+   extraction.  Slits use an object found in each slit, extracted
    optimally with the sky fitted inside the slit.
 """
 
@@ -40,23 +44,38 @@ __all__ = ['reduce', 'Reduction']
 
 
 class Reduction:
-    """Everything `reduce` found and made.
+    """Everything :func:`reduce` found and made.
+
+    The constructor takes no arguments and makes an empty result;
+    :func:`reduce` fills it in.
 
     Attributes
     ----------
     frames : list of Frame
-    types, confidence : per-frame type and confidence
+        The raw frames, in the order read.
+    types : list of str
+        Type of each frame.
+    confidence : list of float
+        Confidence of each frame's type, from 0 to 1.
     log : DecisionLog
-    detector : dict (read noise, gain, dark rate, sections, origin).
-       All positions (apertures, spectra) are relative to the data section;
-       origin = (y0, x0) of that section in the raw frame.
-    setups : list of dict (apertures, master flat/arc, arc spectra, solutions)
-    spectra : dict frame name -> Extraction
-    calibrated : dict frame name -> list of Spectrum (fibres: throughput
-       corrected and sky subtracted; `sky` holds the subtracted sky)
+        Every decision made.
+    detector : dict
+        Read noise, gain, dark rate, sections, axis and origin.  All
+        positions (apertures, spectra) are relative to the data section;
+        ``origin`` is ``(y0, x0)`` of that section in the raw frame.
+    setups : list of dict
+        One per setup: frame indices by type, plus apertures, master
+        flat/arc, arc spectra, wavelength solutions, LSF and throughputs
+        where they were made.
+    spectra : dict
+        Frame name -> Extraction.
+    calibrated : dict
+        Frame name -> list of Spectrum (fibers: throughput corrected and
+        sky subtracted; ``sky`` holds the subtracted sky).
     """
 
     def __init__(self):
+        """Make an empty result."""
         self.frames = []
         self.types = []
         self.confidence = []
@@ -67,6 +86,14 @@ class Reduction:
         self.calibrated = {}
 
     def frame_table(self):
+        """Make a table of the frames.
+
+        Returns
+        -------
+        astropy.table.Table
+            Columns name, type, confidence, header_type and exptime (NaN when
+            unknown), one row per frame.
+        """
         from astropy.table import Table
         return Table({'name': [f.name for f in self.frames],
                       'type': self.types,
@@ -76,6 +103,17 @@ class Reduction:
                                   for f in self.frames]})
 
     def summary(self):
+        """Make a short text summary of the reduction.
+
+        Lists the frame types, the detector read noise and gain, each setup
+        (kind, number of apertures, reliable wavelength solutions, science
+        frames, LSF) and the number of warnings with the first ten.
+
+        Returns
+        -------
+        str
+            The summary.
+        """
         out = ['Prismatic reduction: {:d} frames'.format(len(self.frames))]
         counts = {}
         for t in self.types:
@@ -106,7 +144,20 @@ class Reduction:
         return '\n'.join(out)
 
     def write(self, outdir, overwrite=True):
-        """Write the decision log, the frame table, apertures and spectra."""
+        """Write the decision log, the frame table, apertures and spectra.
+
+        Files written to `outdir`: ``decisions.json``, ``frames.ecsv``,
+        ``apertures_setup<k>.fits`` and ``lsf_setup<k>.fits`` per setup,
+        ``skysub_<frame>.fits`` for each calibrated (fiber) frame and
+        ``spec_<frame>.fits`` for each extracted frame.
+
+        Parameters
+        ----------
+        outdir : str
+            Output directory (created if needed).
+        overwrite : bool, optional
+            Overwrite existing files.  Default True.
+        """
         os.makedirs(outdir, exist_ok=True)
         self.log.write(os.path.join(outdir, 'decisions.json'))
         self.frame_table().write(os.path.join(outdir, 'frames.ecsv'), overwrite=overwrite)
@@ -139,6 +190,22 @@ class Reduction:
 
 
 def _err(im, rn, gain):
+    """Per-pixel error from read noise and photon noise.
+
+    Parameters
+    ----------
+    im : numpy.ndarray
+        Image in ADU (negative values count as zero for the photon noise).
+    rn : float
+        Read noise in ADU.
+    gain : float
+        Gain in electrons per ADU.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``sqrt(rn**2 + max(im, 0)/gain)``, in ADU.
+    """
     return np.sqrt(rn**2 + np.maximum(im, 0)/gain)
 
 
@@ -149,19 +216,41 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
     Parameters
     ----------
     source : str or list
-       Directory, glob pattern, or list of FITS files.
-    linelist : array or str, optional
-       Lamp line wavelengths (or a file with one wavelength per line, first
-       column).  Without one, wavelengths are not solved (logged).
+        Directory, glob pattern, or list of FITS files.
+    linelist : array_like or str, optional
+        Lamp line wavelengths (or a file with one wavelength per line,
+        first column).  Without one, wavelengths are not solved (logged).
+        Default None.
     overrides : dict, optional
-       Frame name -> type, and/or {'gain': g, 'readnoise': r, 'kind': 'fiber'|'slit',
-       'sky_fibers': [indices]}.
+        Frame name -> type, and/or ``{'gain': g, 'readnoise': r,
+        'kind': 'fiber'|'slit', 'sky_fibers': [indices]}``.  Each replaces
+        an automatic decision.  Default None.
     outdir : str, optional
-       Write products there.
+        If given, write the products there with :meth:`Reduction.write`.
+        Default None.
+    solve_wavelength : bool, optional
+        Solve the wavelengths when a line list is given.  Default True.
+    max_overscan_frames : int, optional
+        Number of frames, longest exposures first, used with the brightest
+        frame to find the overscan.  Default 12.
+    verbose : bool, optional
+        Print the summary at the end.  Default False.
 
     Returns
     -------
     Reduction
+        The frames, types, detector properties, setups, spectra and the
+        decision log.
+
+    Raises
+    ------
+    ValueError
+        If no FITS images are found in `source`.
+
+    Notes
+    -----
+    A failed extraction of one science frame is logged as a warning and
+    the reduction goes on.
     """
     R = Reduction()
     log = R.log
@@ -314,13 +403,13 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
                 log.warn('lsf', tag, 'LSF not measured: {}'.format(e))
         else:
             log.warn('wavecal', tag, 'no arc frames')
-        # fibre throughputs from the flat, now that wavelengths are known
+        # fiber throughputs from the flat, now that wavelengths are known
         if s['kind'] == 'fiber':
             from ..calib import fiber_throughput
             fex = extract(flat, aps, err=ferr, method='joint')
             s['flat_spectra'] = fex
             s['throughput'] = fiber_throughput(fex)
-            log.add('flat', tag, 'fibre throughputs',
+            log.add('flat', tag, 'fiber throughputs',
                     evidence={'median': [float(np.nanmedian(x)) for x in s['throughput']]})
         # science and standards
         for i in s['science'] + s['standard']:
@@ -354,11 +443,31 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
 
 
 def _dark_model(rate, rn, exptimes, size=15, nsig=5.0):
-    """Smooth dark current plus significant hot pixels.
+    """Model the dark rate as smooth dark current plus significant hot pixels.
 
     Subtracting the raw dark (scaled to a long exposure) would add the dark
     frames' noise to every pixel; the smooth part and the hot pixels carry
     all the signal.
+
+    Parameters
+    ----------
+    rate : numpy.ndarray
+        Combined dark rate image (ADU per second).
+    rn : float
+        Read noise in ADU.
+    exptimes : sequence of float
+        Exposure times of the darks.
+    size : int, optional
+        Size of the median filter for the smooth part.  Default 15.
+    nsig : float, optional
+        Detection threshold for hot pixels, in sigma.  Default 5.0.
+
+    Returns
+    -------
+    model : numpy.ndarray
+        The smooth rate, with the raw rate at hot pixels.
+    nhot : int
+        Number of hot pixels.
     """
     from scipy.ndimage import median_filter
     smooth = median_filter(rate, size, mode='nearest')
@@ -371,6 +480,24 @@ def _dark_model(rate, rn, exptimes, size=15, nsig=5.0):
 
 
 def _measure_tilts(arc, aerr, aps, log, tag):
+    """Measure the line tilt of each slit from the arc and store it.
+
+    Sets ``ap.tilt`` for each aperture that succeeds, logs each result or
+    failure, and clears the aperture set's footprint cache.
+
+    Parameters
+    ----------
+    arc : numpy.ndarray
+        Master arc image.
+    aerr : numpy.ndarray
+        Its error image.
+    aps : ApertureSet
+        The slit apertures; modified in place.
+    log : DecisionLog
+        The log.
+    tag : str
+        Setup name for the log, e.g. ``'setup1'``.
+    """
     from ..wavecal import measure_tilt
     for j, ap in enumerate(aps):
         try:
@@ -388,9 +515,30 @@ def _solve_all(aex, aps, ref, log, tag):
     """Solve the apertures' wavelengths.
 
     The aperture with the most arc lines is solved blind.  The others are
-    first transferred from the solved ones by cross-correlating their arc
-    spectra (a small search, so fewer lines suffice), and solved blind only
-    if that fails.
+    first transferred from the solved ones (up to the first three) by
+    cross-correlating their arc spectra (a small search, so fewer lines
+    suffice), and solved blind only if that fails.  Apertures with fewer
+    than 5 lines are skipped.  Each reliable solution is stored as the
+    aperture's ``wavelength``.
+
+    Parameters
+    ----------
+    aex : Extraction
+        The extracted arc spectra, one per aperture.
+    aps : ApertureSet
+        The apertures; reliable solutions are set on them.
+    ref : ReferenceIndex
+        Index of the line list.
+    log : DecisionLog
+        The log.
+    tag : str
+        Setup name for the log.
+
+    Returns
+    -------
+    dict
+        Aperture index -> wavelength solution, or None where none was
+        found.
     """
     from ..wavecal import find_lines, solve_blind, transfer_solution
     lines = []
@@ -438,7 +586,32 @@ def _solve_all(aex, aps, ref, log, tag):
 
 
 def _extract_slits(im, err, aps, log, name):
-    """Find the object in each slit and extract it optimally with sky."""
+    """Find the object in each slit and extract it optimally with sky.
+
+    The object is the peak of the slit's median profile if it stands
+    5 sigma above the sky (the profile median); its center and width come
+    from the moments near the peak.  If no slit has an object, all slits
+    are boxcar extracted.
+
+    Parameters
+    ----------
+    im : numpy.ndarray
+        Science image.
+    err : numpy.ndarray
+        Its error image.
+    aps : ApertureSet
+        The slit apertures.
+    log : DecisionLog
+        The log.
+    name : str
+        Frame name for the log.
+
+    Returns
+    -------
+    Extraction
+        Optimal extraction with sky of the objects found, or a boxcar
+        extraction of the slits.
+    """
     objs = []
     for j, ap in enumerate(aps):
         prof = _slit_profile(im, ap)
@@ -452,7 +625,7 @@ def _extract_slits(im, err, aps, log, name):
         if sig <= 0 or q[k] < 5*sig:
             log.add('objects', '{:s}/ap{:d}'.format(name, j), 'none', evidence={'peak_snr': float(q[k]/max(sig, 1e-9))})
             continue
-        # Gaussian centre and width from the moments near the peak
+        # Gaussian center and width from the moments near the peak
         w = (np.abs(u - u[k]) < 6) & (q > 0)
         c = float(np.sum(u[w]*q[w])/np.sum(q[w]))
         sg = float(np.sqrt(max(np.sum((u[w] - c)**2*q[w])/np.sum(q[w]) - 1/12, 0.3)))
@@ -468,7 +641,26 @@ def _extract_slits(im, err, aps, log, name):
 
 
 def _slit_profile(im, ap, du=1.0):
-    """Median profile across a slit (in u), from the pixels inside it."""
+    """Median profile across a slit (in u), from the pixels inside it.
+
+    Pixels more than 1 pixel inside the slit edges are binned in `u`;
+    bins with fewer than 10 pixels are dropped.
+
+    Parameters
+    ----------
+    im : numpy.ndarray
+        The image.
+    ap : Aperture
+        The slit.
+    du : float, optional
+        Bin width in u.  Default 1.0.
+
+    Returns
+    -------
+    tuple of numpy.ndarray or None
+        ``(u, profile, error)`` at the bin centers, or None if the slit has
+        fewer than 50 pixels inside or fewer than 5 bins.
+    """
     fp = ap.footprint(im.shape)
     if len(fp) == 0:
         return None

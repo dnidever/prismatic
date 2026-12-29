@@ -10,7 +10,7 @@ from prismatic.extract import extract
 
 
 def match(aps, truth_ap, transpose=False, tol=1.5):
-    """The found aperture whose centreline passes through the true one's middle."""
+    """The found aperture whose centerline passes through the true one's middle."""
     x, y = truth_ap.centerline(truth_ap.length/2)
     if transpose:
         x, y = y, x
@@ -21,7 +21,7 @@ def match(aps, truth_ap, transpose=False, tol=1.5):
     return None
 
 
-def centre_errors(a, t, transpose=False, trim=30):
+def center_errors(a, t, transpose=False, trim=30):
     s = np.linspace(trim, t.length-trim, 100)
     x, y = t.centerline(s)
     if transpose:
@@ -31,7 +31,7 @@ def centre_errors(a, t, transpose=False, trim=30):
 
 
 @pytest.fixture(scope='module')
-def fibre_flat():
+def fiber_flat():
     rng = np.random.default_rng(4)
     shape = (200, 400)
     truth = []
@@ -46,27 +46,27 @@ def fibre_flat():
 
 
 @pytest.fixture(scope='module')
-def found_fibres(fibre_flat):
-    truth, flat, noise, rng = fibre_flat
+def found_fibers(fiber_flat):
+    truth, flat, noise, rng = fiber_flat
     return find_apertures(flat, err=noise)
 
 
-def test_fibre_flat_decisions(fibre_flat, found_fibres):
-    truth, flat, noise, rng = fibre_flat
+def test_fiber_flat_decisions(fiber_flat, found_fibers):
+    truth, flat, noise, rng = fiber_flat
     assert dispersion_axis(flat)[0] == 'x'
     assert dispersion_axis(flat.T)[0] == 'y'
-    assert found_fibres.meta['kind'] == 'fiber'
-    assert found_fibres.meta['axis'] == 'x'
-    assert len(found_fibres) == len(truth)
+    assert found_fibers.meta['kind'] == 'fiber'
+    assert found_fibers.meta['axis'] == 'x'
+    assert len(found_fibers) == len(truth)
 
 
-def test_fibre_centres_and_widths(fibre_flat, found_fibres):
-    truth, flat, noise, rng = fibre_flat
+def test_fiber_centers_and_widths(fiber_flat, found_fibers):
+    truth, flat, noise, rng = fiber_flat
     allu = []
     for t in truth:
-        a = match(found_fibres, t)
+        a = match(found_fibers, t)
         assert a is not None
-        sa, ua, s = centre_errors(a, t)
+        sa, ua, s = center_errors(a, t)
         allu.append(ua)
         assert np.median(np.abs(a.sigma(sa)/t.sigma(s) - 1)) < 0.015
     allu = np.abs(np.concatenate(allu))
@@ -74,30 +74,30 @@ def test_fibre_centres_and_widths(fibre_flat, found_fibres):
     assert np.percentile(allu, 95) < 0.06
 
 
-def test_transposed_fibre_flat(fibre_flat):
-    truth, flat, noise, rng = fibre_flat
+def test_transposed_fiber_flat(fiber_flat):
+    truth, flat, noise, rng = fiber_flat
     aps = find_apertures(flat.T, err=noise.T, refine=False)
     assert aps.meta['axis'] == 'y' and len(aps) == len(truth)
     for t in truth:
         a = match(aps, t, transpose=True)
         assert a is not None
-        sa, ua, s = centre_errors(a, t, transpose=True)
+        sa, ua, s = center_errors(a, t, transpose=True)
         assert np.median(np.abs(ua)) < 0.05
 
 
-def test_extraction_with_found_traces(fibre_flat, found_fibres):
+def test_extraction_with_found_traces(fiber_flat, found_fibers):
     """Apertures found on the flat give unbiased science spectra with correct errors."""
-    truth, flat, noise, rng = fibre_flat
+    truth, flat, noise, rng = fiber_flat
     shape = flat.shape
     fs = [(lambda a, c: (lambda s: a*(1+0.2*np.sin(s/30)) + 3*a*np.exp(-0.5*((s-c)/1.2)**2)))(a, c)
           for a, c in zip(rng.uniform(200, 800, len(truth)), rng.uniform(80, 320, len(truth)))]
     sci = sum(t.render(shape, flux=f, oversample=9) for t, f in zip(truth, fs))
     sn = np.sqrt(sci + 25)
-    ex = extract(sci + rng.normal(0, 1, shape)*sn, found_fibres, err=sn)
+    ex = extract(sci + rng.normal(0, 1, shape)*sn, found_fibers, err=sn)
     zs = []
     for t, f in zip(truth, fs):
-        a = match(found_fibres, t)
-        sp = ex[found_fibres.apertures.index(a)]
+        a = match(found_fibers, t)
+        sp = ex[found_fibers.apertures.index(a)]
         xs, ys = a.centerline(sp.s)
         st, _ = t.to_trace(xs, ys)
         lo, hi = st - sp.width/2, st + sp.width/2
@@ -111,14 +111,14 @@ def test_extraction_with_found_traces(fibre_flat, found_fibres):
     assert 0.93 < np.std(z) < 1.07
 
 
-def test_short_and_missing_fibres():
+def test_short_and_missing_fibers():
     rng = np.random.default_rng(9)
     shape = (150, 400)
     truth = []
     ranges = [(2, 397), (120, 397), (2, 250), (2, 397), (60, 340)]
     for i, (x0, x1) in enumerate(ranges):
         truth.append(Trace(Centerline.from_poly([2e-5, 0.02, 20+25*i], x0, x1), sigma=1.6))
-    # the fourth fibre is dead
+    # the fourth fiber is dead
     thru = [1, 1, 1, 0, 1]
     im = sum(t.render(shape, flux=2000.*a, oversample=7) for t, a in zip(truth, thru))
     noise = np.sqrt(im + 25)
@@ -153,7 +153,7 @@ def test_echelle_like_orders():
     for t in truth:
         a = match(aps, t)
         assert a is not None
-        sa, ua, s = centre_errors(a, t, trim=80)
+        sa, ua, s = center_errors(a, t, trim=80)
         assert np.median(np.abs(ua)) < 0.03
 
 

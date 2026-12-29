@@ -1,24 +1,28 @@
 """Find apertures in flat-field images, with no instrument information.
 
+::
+
     aps = find_apertures(flat)
 
-1. `dispersion_axis` decides whether the spectra run along x or along y.
-2. `classify_profile` decides whether the flat shows narrow peaks (fibres,
-   echelle orders of point-like width) or wide flat-topped regions (slits,
-   slitlets, long slits).
+1. :func:`dispersion_axis` decides whether the spectra run along x or
+   along y.
+2. :func:`classify_profile` decides whether the flat shows narrow peaks
+   (fibers, echelle orders of point-like width) or wide flat-topped regions
+   (slits, slitlets, long slits).
 3. The image is cut into bins along the dispersion axis.  In each bin the
-   cross-dispersion profile is searched for peaks (fibres) or for rising and
+   cross-dispersion profile is searched for peaks (fibers) or for rising and
    falling edges (slits), and these are linked from bin to bin into chains.
-4. Fibre chains become `Trace` objects (centreline + Gaussian width); slit chains
-   are paired into `Aperture` objects with lower and upper edges.
-5. `refine_traces` then measures the centre and width of each trace again
-   from the pixels themselves, with a pixel-integrated Gaussian, in short
-   stretches along the trace.
+4. Fiber chains become ``Trace`` objects (centerline + Gaussian width); slit
+   chains are paired into ``Aperture`` objects with lower and upper edges.
+5. :func:`refine_traces` then measures the center and width of each trace
+   again from the pixels themselves, with a pixel-integrated Gaussian, in
+   short stretches along the trace.
 
 Everything is done in a working frame where the dispersion runs along the
-first image axis ("columns" below); positions are converted back to (x, y)
-before the apertures are built, so curved and steep traces are fine as long
-as they are closer to the dispersion axis than to the other one.
+second image axis (axis 1; "columns" below are positions along it);
+positions are converted back to (x, y) before the apertures are built, so
+curved and steep traces are fine as long as they are closer to the
+dispersion axis than to the other one.
 """
 
 import numpy as np
@@ -34,7 +38,22 @@ __all__ = ['find_apertures', 'dispersion_axis', 'classify_profile', 'find_traces
 # --- basic decisions -------------------------------------------------------
 
 def _contrast(profile, trim=0.05):
-    """Sharpness of a profile: steepest step over its range (outer `trim` cut off)."""
+    """Sharpness of a profile: its steepest step over its range.
+
+    Parameters
+    ----------
+    profile : array_like
+        1D profile.
+    trim : float, optional
+        Fraction cut off at each end (at least 2 pixels).  Default 0.05.
+
+    Returns
+    -------
+    float
+        The 99.5th percentile of the absolute pixel-to-pixel step, divided
+        by the 1st-to-99th percentile range; 0.0 for a flat or too short
+        profile.
+    """
     p = np.asarray(profile, float)
     k = max(2, int(trim*p.size))
     p = p[k:p.size-k]
@@ -47,12 +66,24 @@ def _contrast(profile, trim=0.05):
 
 
 def dispersion_axis(im):
-    """Return ('x' or 'y', confidence).
+    """Decide whether the spectra run along x or along y.
 
     The flat is smooth along the dispersion and sharp across it, so the
     profile made by averaging the image along the dispersion axis has sharp
-    features (fibre peaks, slit edges) and the profile made by averaging
-    across it does not.  Confidence is the ratio of the two sharpnesses.
+    features (fiber peaks, slit edges) and the profile made by averaging
+    across it does not.
+
+    Parameters
+    ----------
+    im : array_like
+        2D image, ideally a flat (NaNs are set to zero).
+
+    Returns
+    -------
+    axis : {'x', 'y'}
+        The dispersion axis.
+    confidence : float
+        The ratio of the two sharpnesses (at least 1).
     """
     im = np.nan_to_num(np.asarray(im, float))
     cy = _contrast(np.mean(im, axis=1))   # profile in y: sharp if spectra run along x
@@ -65,29 +96,68 @@ def dispersion_axis(im):
 def binned_profiles(work, nbin):
     """Median cross-dispersion profiles in bins of `nbin` columns.
 
-    `work` has the dispersion along axis 1.  Returns (centres, profiles)
-    with profiles of shape (nbins, ny).
+    Parameters
+    ----------
+    work : numpy.ndarray
+        2D image with the dispersion along axis 1.
+    nbin : int
+        Columns per bin.  Leftover columns at the end are not used.
+
+    Returns
+    -------
+    centers : numpy.ndarray
+        Center column of each bin.
+    profiles : numpy.ndarray
+        Profiles, of shape ``(nbins, ny)``.
     """
     ny, nx = work.shape
     nb = max(nx//nbin, 1)
-    centres = (np.arange(nb)+0.5)*nbin - 0.5
+    centers = (np.arange(nb)+0.5)*nbin - 0.5
     prof = np.array([np.median(work[:, i*nbin:(i+1)*nbin], axis=1) for i in range(nb)])
-    return centres, prof
+    return centers, prof
 
 
 def _regions(mask):
-    """Start and end (inclusive) of runs of True."""
+    """Find the runs of True in a boolean array.
+
+    Parameters
+    ----------
+    mask : array_like of bool
+        1D mask.
+
+    Returns
+    -------
+    starts : numpy.ndarray
+        First index of each run.
+    ends : numpy.ndarray
+        Last index (inclusive) of each run.
+    """
     m = np.concatenate([[False], mask, [False]]).astype(int)
     d = np.diff(m)
     return np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]-1
 
 
 def classify_profile(profile, wide=10.0):
-    """'fiber' or 'slit' from a cross-dispersion profile of a flat.
+    """Decide 'fiber' or 'slit' from a cross-dispersion profile of a flat.
 
-    Regions above half of the local signal level are measured; if their
-    median width is more than `wide` pixels the apertures are slits.
-    Returns (kind, median width).
+    Regions above half the signal level (between the 5th and 99th
+    percentiles) are measured; if their median width is more than `wide`
+    pixels the apertures are slits.
+
+    Parameters
+    ----------
+    profile : array_like
+        1D cross-dispersion profile.
+    wide : float, optional
+        Median width (pixels) above which the apertures are slits.
+        Default 10.0.
+
+    Returns
+    -------
+    kind : {'fiber', 'slit'}
+        The aperture kind ('fiber' if the profile has no signal).
+    width : float
+        Median width of the regions in pixels.
     """
     p = np.asarray(profile, float)
     bg = np.percentile(p, 5)
@@ -105,7 +175,20 @@ def classify_profile(profile, wide=10.0):
 # --- peaks and linking -------------------------------------------------------
 
 def _noise(p):
-    """Robust noise of a profile from its smallest-gradient part."""
+    """Robust noise of a profile from its smallest-gradient part.
+
+    Parameters
+    ----------
+    p : numpy.ndarray
+        1D profile.
+
+    Returns
+    -------
+    float
+        Noise estimate per pixel from the MAD of the 30% smallest
+        pixel-to-pixel steps (with an empirical factor 1.8 for that
+        selection); 0.0 if there are too few steps.
+    """
     d = np.diff(p)
     d = d[np.abs(d) <= np.percentile(np.abs(d), 30)]
     if d.size < 3:
@@ -114,7 +197,34 @@ def _noise(p):
 
 
 def find_peaks1d(p, nsigma=5.0, rel=0.02, bgsize=None):
-    """Peaks of a 1D profile: positions (sub-pixel), heights, sigmas."""
+    """Find the peaks of a 1D profile.
+
+    A smooth background (running low percentile, then median) is removed;
+    local maxima above ``max(nsigma*noise, rel*highest peak)`` are kept,
+    and their subpixel position and width come from a parabola through the
+    log of the three highest pixels.
+
+    Parameters
+    ----------
+    p : array_like
+        1D profile.
+    nsigma : float, optional
+        Detection threshold in noise units.  Default 5.0.
+    rel : float, optional
+        Detection threshold relative to the highest peak.  Default 0.02.
+    bgsize : int, optional
+        Background filter size in pixels.  Default None
+        (``max(15, n//20)``).
+
+    Returns
+    -------
+    pos : numpy.ndarray
+        Subpixel peak positions.
+    heights : numpy.ndarray
+        Peak heights above the background.
+    sigmas : numpy.ndarray
+        Gaussian sigmas (NaN where they cannot be measured).
+    """
     p = np.asarray(p, float)
     n = p.size
     if bgsize is None:
@@ -149,10 +259,32 @@ def find_peaks1d(p, nsigma=5.0, rel=0.02, bgsize=None):
 
 
 def find_edges1d(p, nsigma=5.0, rel=0.1):
-    """Rising and falling edges of a flat-topped profile.
+    """Find the rising and falling edges of a flat-topped profile.
 
-    Returns (rising positions, falling positions), sub-pixel, at the steepest
-    point of each edge (half maximum for a symmetric blur).
+    Edges are local extremes of the gradient above
+    ``max(nsigma*local noise, rel*steepest gradient)``.
+
+    Parameters
+    ----------
+    p : array_like
+        1D profile.
+    nsigma : float, optional
+        Detection threshold in units of the local gradient noise.
+        Default 5.0.
+    rel : float, optional
+        Detection threshold relative to the steepest gradient.  Default 0.1.
+
+    Returns
+    -------
+    rising : numpy.ndarray
+        Subpixel positions of the rising edges.
+    falling : numpy.ndarray
+        Subpixel positions of the falling edges.
+
+    Notes
+    -----
+    Positions are at the steepest point of each edge (half maximum for a
+    symmetric blur).
     """
     p = np.asarray(p, float)
     g = np.diff(p)                      # g[i] is between pixels i and i+1
@@ -182,24 +314,31 @@ def find_edges1d(p, nsigma=5.0, rel=0.1):
 def link_peaks(cols, peaks, tol, maxgap=3, minpts=5, extra=None):
     """Link peaks found in successive columns into chains.
 
+    Each active chain predicts its next position from a line through its
+    last five points; predictions and peaks are matched one-to-one, closest
+    pairs first.
+
     Parameters
     ----------
-    cols : array
-       Column positions (increasing).
-    peaks : list of arrays
-       Peak positions in each column.
+    cols : array_like
+        Column positions (increasing).
+    peaks : list of array_like
+        Peak positions in each column.
     tol : float
-       Largest allowed distance between a predicted and a found position.
-    maxgap : int
-       Columns a chain may miss before it ends.
-    minpts : int
-       Shortest chain kept.
-    extra : list of arrays, optional
-       Values carried along with each peak (e.g. widths).
+        Largest allowed distance between a predicted and a found position.
+    maxgap : int, optional
+        Columns a chain may miss before it ends.  Default 3.
+    minpts : int, optional
+        Shortest chain kept.  Default 5.
+    extra : list of array_like, optional
+        Values carried along with each peak (e.g. widths).  Default None
+        (NaN).
 
     Returns
     -------
-    list of dicts with 'col', 'pos' (and 'extra') arrays.
+    list of dict
+        One per chain, sorted by median position, with ``'col'``,
+        ``'pos'`` and ``'extra'`` arrays.
     """
     chains = []
     active = []
@@ -256,12 +395,47 @@ def link_peaks(cols, peaks, tol, maxgap=3, minpts=5, extra=None):
 
 
 def _to_xy(col, pos, axis):
-    """Working-frame (column, position) -> image (x, y)."""
+    """Convert working-frame (column, position) to image (x, y).
+
+    Parameters
+    ----------
+    col : array_like
+        Positions along the dispersion.
+    pos : array_like
+        Positions across the dispersion.
+    axis : {'x', 'y'}
+        The dispersion axis.
+
+    Returns
+    -------
+    tuple
+        ``(x, y)``.
+    """
     return (col, pos) if axis == 'x' else (pos, col)
 
 
 def _fit_centerline(col, pos, axis, end0, end1):
-    """Smoothing centreline through chain points, extended to the ends."""
+    """Fit a smoothing centerline through chain points, extended to the ends.
+
+    The chain is extended by a straight continuation (a line through its
+    first or last five points) to `end0` and `end1`.
+
+    Parameters
+    ----------
+    col : numpy.ndarray
+        Working-frame columns of the points.
+    pos : numpy.ndarray
+        Working-frame positions of the points.
+    axis : {'x', 'y'}
+        The dispersion axis.
+    end0, end1 : float
+        Columns at which the centerline should start and end.
+
+    Returns
+    -------
+    Centerline
+        The centerline in image coordinates.
+    """
     order = np.argsort(col)
     col, pos = col[order], pos[order]
     # extend by a straight continuation to the requested end columns
@@ -277,7 +451,24 @@ def _fit_centerline(col, pos, axis, end0, end1):
 
 
 def _shift_function(f, s0, length, deg=3):
-    """f(s + s0) on [0, length], refitted as a SmoothFunction."""
+    """Refit ``f(s + s0)`` on ``[0, length]`` as a SmoothFunction.
+
+    Parameters
+    ----------
+    f : SmoothFunction or None
+        The function.
+    s0 : float
+        Shift in s.
+    length : float
+        Length of the new domain.
+    deg : int, optional
+        Polynomial degree of the refit.  Default 3.
+
+    Returns
+    -------
+    SmoothFunction or None
+        The shifted function; `f` itself if it is None or constant.
+    """
     if f is None:
         return None
     if f.kind == 'constant':
@@ -289,11 +480,33 @@ def _shift_function(f, s0, length, deg=3):
 def trim_ends(ap, image, err=None, nsigma=5.0, rel=0.02, step=1.0):
     """Cut an aperture back to where light is actually seen along it.
 
-    The image is sampled along the centreline.  The aperture keeps the range
-    between the first and last points above max(nsigma*noise, rel*median),
+    The image is sampled along the centerline.  The aperture keeps the range
+    between the first and last points above ``max(nsigma*noise, rel*median)``,
     and each end is then placed where the signal falls to half of the level
-    just inside it.  Returns a new aperture (or the same one if nothing is
-    cut).
+    just inside it.
+
+    Parameters
+    ----------
+    ap : Aperture or Trace
+        The aperture.
+    image : numpy.ndarray
+        The flat image.
+    err : numpy.ndarray, optional
+        Error image.  Default None (noise from the pixel-to-pixel scatter
+        along x).
+    nsigma : float, optional
+        Detection threshold in noise units.  Default 5.0.
+    rel : float, optional
+        Detection threshold relative to the median signal.  Default 0.02.
+    step : float, optional
+        Sampling step along the centerline.  Default 1.0.
+
+    Returns
+    -------
+    Aperture or Trace
+        A new, trimmed aperture (with ``meta['trimmed']`` the lengths cut at
+        each end), or `ap` itself if nothing is cut, no light is seen, or
+        less than 5 pixels would remain.
     """
     from scipy.ndimage import map_coordinates
     L = ap.length
@@ -315,6 +528,7 @@ def trim_ends(ap, image, err=None, nsigma=5.0, rel=0.02, step=1.0):
     i0, i1 = np.nonzero(good)[0][[0, -1]]
     # half-level crossing just outside each end of the good range
     def crossing(i, direction):
+        """Position in s where the signal falls to half the level inside end `i`."""
         inner = sm[i:i+direction*15:direction] if direction > 0 else sm[max(i-14, 0):i+1]
         level = np.median(inner)
         half = 0.5*level
@@ -353,13 +567,45 @@ def trim_ends(ap, image, err=None, nsigma=5.0, rel=0.02, step=1.0):
     return new
 
 
-# --- fibres ---------------------------------------------------------------------
+# --- fibers ---------------------------------------------------------------------
 
 def find_traces(work, axis='x', nbin=None, nsigma=5.0, rel=0.02, minfrac=0.1,
                 maxgap=3, refine=True, image=None, err=None):
-    """Fibre-like traces in a flat (working frame: dispersion along axis 1).
+    """Find fiber-like traces in a flat.
 
-    Returns an ApertureSet of Traces in the original image frame.
+    Peaks are found in binned profiles and linked into chains, which become
+    traces with a Gaussian width from the median peak width.  With `image`,
+    the traces are refined, trimmed at their ends and refined again.
+
+    Parameters
+    ----------
+    work : numpy.ndarray
+        The flat in the working frame (dispersion along axis 1).
+    axis : {'x', 'y'}, optional
+        The dispersion axis of the original image.  Default 'x'.
+    nbin : int, optional
+        Columns per bin.  Default None (about 1% of the length, 3 to 25).
+    nsigma : float, optional
+        Peak detection threshold in noise units.  Default 5.0.
+    rel : float, optional
+        Peak detection threshold relative to the highest peak.  Default 0.02.
+    minfrac : float, optional
+        Shortest chain kept, as a fraction of the bins.  Default 0.1.
+    maxgap : int, optional
+        Bins a chain may miss before it ends.  Default 3.
+    refine : bool, optional
+        Refine the traces with :func:`refine_traces` (needs `image`).
+        Default True.
+    image : numpy.ndarray, optional
+        The flat in the original frame, for trimming and refinement.
+        Default None.
+    err : numpy.ndarray, optional
+        Its error image.  Default None.
+
+    Returns
+    -------
+    ApertureSet
+        The traces in the original image frame, sorted and numbered.
     """
     ny, nx = work.shape
     if nbin is None:
@@ -400,7 +646,7 @@ def find_traces(work, axis='x', nbin=None, nsigma=5.0, rel=0.02, minfrac=0.1,
     for i, ap in enumerate(aps):
         ap.id = i
     if image is not None and len(aps):
-        # trim on the best centreline available, then refine the trimmed traces
+        # trim on the best centerline available, then refine the trimmed traces
         if refine:
             aps = refine_traces(image, aps, err=err, niter=1)
         aps = ApertureSet([trim_ends(tr, image, err=err, nsigma=nsigma) for tr in aps],
@@ -410,8 +656,23 @@ def find_traces(work, axis='x', nbin=None, nsigma=5.0, rel=0.02, minfrac=0.1,
     return aps
 
 
-def _neighbour_distance(aps, i, s):
-    """Distance along the normal from trace i at positions s to the nearest other trace."""
+def _neighbor_distance(aps, i, s):
+    """Distance along the normal from trace `i` to the nearest other trace.
+
+    Parameters
+    ----------
+    aps : ApertureSet
+        The traces.
+    i : int
+        Index of the trace.
+    s : array_like
+        Positions along trace `i`.
+
+    Returns
+    -------
+    numpy.ndarray
+        Distance at each `s` (inf where no other trace is beside it).
+    """
     ap = aps[i]
     x, y = ap.centerline(s)
     d = np.full(np.shape(s), np.inf)
@@ -425,17 +686,41 @@ def _neighbour_distance(aps, i, s):
 
 
 def refine_traces(image, aps, err=None, chunk=25.0, niter=2, maxdeg=3):
-    """Re-measure the centre and Gaussian width of each trace from the pixels.
+    r"""Re-measure the center and Gaussian width of each trace from the pixels.
 
     In stretches of `chunk` pixels along each trace, the pixels near the
     trace are fitted with
 
-        (A0 + A1 (s - s0)) N(u; c, sqrt(sigma^2 + w^2/12)) + B
+    .. math::
+
+        (A_0 + A_1 (s - s_0)) N(u; c, \sqrt{\sigma^2 + w^2/12}) + B
 
     where N is a normal density and w the pixel's extent in u (so the fit
     gives the intrinsic, not the pixel-smoothed, width).  The fit window is
-    narrowed where another trace is close.  The centres c(s) move the
-    centreline and sigma(s) is fitted with a low-order polynomial.
+    narrowed where another trace is close.  The centers c(s) move the
+    centerline and sigma(s) is fitted with a low-order polynomial, both with
+    outlier clipping.
+
+    Parameters
+    ----------
+    image : array_like
+        The flat image.
+    aps : ApertureSet
+        The traces.
+    err : array_like, optional
+        Error image, for the fit weights.  Default None (equal weights).
+    chunk : float, optional
+        Length of the stretches along the trace.  Default 25.0.
+    niter : int, optional
+        Number of passes.  Default 2.
+    maxdeg : int, optional
+        Highest polynomial degree of sigma(s).  Default 3.
+
+    Returns
+    -------
+    ApertureSet
+        New, refined traces (``meta['refined'] = True``); a trace with
+        fewer than 3 good stretches is kept as it was.
     """
     im = np.asarray(image, float)
     shape = im.shape
@@ -457,7 +742,7 @@ def refine_traces(image, aps, err=None, chunk=25.0, niter=2, maxdeg=3):
                 nch = edges.size-1
             smid = 0.5*(edges[1:]+edges[:-1])
             sig_s = ap.sigma(smid) if ap.sigma is not None else np.full(smid.size, 1.5)
-            dnear = _neighbour_distance(aps, i, smid)
+            dnear = _neighbor_distance(aps, i, smid)
             fp = ap.footprint(shape, pad=2.0)
             if len(fp) == 0:
                 new.append(ap)
@@ -487,6 +772,7 @@ def refine_traces(image, aps, err=None, chunk=25.0, niter=2, maxdeg=3):
                 tot = max(np.sum(v), 1e-6)
 
                 def resid(p):
+                    """Weighted residuals of the Gaussian model of one stretch."""
                     a0, a1, c, sg, b = p
                     sig = np.sqrt(sg**2 + w2/12.0)
                     m = (a0 + a1*ds_)*np.exp(-0.5*((u-c)/sig)**2)/(np.sqrt(2*np.pi)*sig) + b
@@ -552,7 +838,41 @@ def refine_traces(image, aps, err=None, chunk=25.0, niter=2, maxdeg=3):
 
 def find_slits(work, axis='x', nbin=None, nsigma=5.0, rel=0.1, minfrac=0.1, maxgap=3,
                edgedeg=2, image=None, err=None):
-    """Slits (pairs of rising and falling edges) in a flat (working frame)."""
+    """Find slits (pairs of rising and falling edges) in a flat.
+
+    Rising and falling edges are linked into chains; each rising chain is
+    paired with the nearest falling chain above it that has no other rising
+    edge in between.
+
+    Parameters
+    ----------
+    work : numpy.ndarray
+        The flat in the working frame (dispersion along axis 1).
+    axis : {'x', 'y'}, optional
+        The dispersion axis of the original image.  Default 'x'.
+    nbin : int, optional
+        Columns per bin.  Default None (about 1% of the length, 3 to 25).
+    nsigma : float, optional
+        Edge detection threshold in noise units.  Default 5.0.
+    rel : float, optional
+        Edge detection threshold relative to the steepest edge.  Default 0.1.
+    minfrac : float, optional
+        Shortest chain kept, as a fraction of the bins.  Default 0.1.
+    maxgap : int, optional
+        Bins a chain may miss before it ends.  Default 3.
+    edgedeg : int, optional
+        Polynomial degree of the edges.  Default 2.
+    image : numpy.ndarray, optional
+        The flat in the original frame, for trimming the ends.  Default
+        None.
+    err : numpy.ndarray, optional
+        Its error image.  Default None.
+
+    Returns
+    -------
+    ApertureSet
+        The slits in the original image frame, sorted and numbered.
+    """
     ny, nx = work.shape
     if nbin is None:
         nbin = int(np.clip(nx//100, 3, 25))
@@ -598,7 +918,7 @@ def find_slits(work, axis='x', nbin=None, nsigma=5.0, rel=0.1, minfrac=0.1, maxg
         end0 = max(common[0] - nbin, 0.0)
         end1 = min(common[-1] + nbin, nx-1.0)
         cl = _fit_centerline(common, mid, axis, end0, end1)
-        # edges relative to the centreline
+        # edges relative to the centerline
         xr, yr = _to_xy(r['col'], r['pos'], axis)
         xf, yf = _to_xy(f['col'], f['pos'], axis)
         sr, ur = cl.project(xr, yr)
@@ -630,20 +950,37 @@ def find_apertures(flat, err=None, kind='auto', axis='auto', nbin=None, refine=T
 
     Parameters
     ----------
-    flat : 2D array
-    err : 2D array, optional
-       Errors, used to weight the trace refinement.
-    kind : 'auto', 'fiber' or 'slit'
-    axis : 'auto', 'x' or 'y'
-       Direction the spectra run along.
+    flat : array_like
+        2D flat-field image (NaNs are set to zero).
+    err : array_like, optional
+        Errors, used to weight the trace refinement and the trimming.
+        Default None.
+    kind : {'auto', 'fiber', 'slit'}, optional
+        Aperture kind; 'auto' decides from the middle 10% of the columns
+        with :func:`classify_profile`.  Default 'auto'.
+    axis : {'auto', 'x', 'y'}, optional
+        Direction the spectra run along.  Default 'auto'.
     nbin : int, optional
-       Columns per bin along the dispersion (default ~1% of the length).
-    refine : bool
-       Re-measure trace centres and widths from the pixels (fibres).
+        Columns per bin along the dispersion.  Default None (~1% of the
+        length).
+    refine : bool, optional
+        Re-measure trace centers and widths from the pixels (fibers).
+        Default True.
+    nsigma : float, optional
+        Detection threshold in noise units.  Default 5.0.
+    wide : float, optional
+        Width (pixels) above which apertures are slits.  Default 10.0.
 
     Returns
     -------
-    ApertureSet, with meta recording what was decided and how confidently.
+    ApertureSet
+        The apertures, with ``meta`` recording what was decided (axis, kind
+        and their evidence) and the number of apertures.
+
+    Raises
+    ------
+    ValueError
+        If `kind` is not 'auto', 'fiber' or 'slit'.
     """
     im = np.nan_to_num(np.asarray(flat, float))
     decisions = {}
