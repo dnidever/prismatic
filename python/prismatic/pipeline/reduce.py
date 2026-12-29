@@ -257,9 +257,9 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
 
     ref = None
     if linelist is not None and solve_wavelength:
-        from ..wavecal import ReferenceIndex
-        wl = np.loadtxt(linelist, usecols=0) if isinstance(linelist, str) else np.asarray(linelist, float)
-        ref = ReferenceIndex(wl, nnear=12)
+        from ..wavecal import ReferenceIndex, read_linelist
+        wl, ws = read_linelist(linelist)
+        ref = ReferenceIndex(wl, ws, nnear=12)
         log.add('wavecal', 'linelist', '{:d} lines'.format(len(wl)),
                 evidence={'range': [float(wl.min()), float(wl.max())]})
     elif solve_wavelength:

@@ -246,11 +246,27 @@ def test_fiber_flat_and_sky(fiber_night):
     assert np.allclose(ratios, np.median(thr), rtol=0.05)
 
 
-def test_cli(tmp_path, fiber_night):
+def test_cli(tmp_path, fiber_night, capsys):
     from prismatic.cli import main
     d, truth = fiber_night
+    assert main(['version']) == 0
     assert main(['classify', d]) == 0
-    np.savetxt(str(tmp_path/'lines.txt'), truth['linelist'])
-    assert main(['reduce', d, '-o', str(tmp_path/'out'), '--linelist', str(tmp_path/'lines.txt')]) == 0
-    assert os.path.exists(str(tmp_path/'out'/'decisions.json'))
-    assert any(n.startswith('skysub_') for n in os.listdir(str(tmp_path/'out')))
+    assert main(['classify', d, '--json']) == 0
+    lines = str(tmp_path/'lines.txt')
+    np.savetxt(lines, truth['linelist'])
+    out = str(tmp_path/'out')
+    assert main(['run', d, '-o', out, '-l', lines, '-q']) == 0
+    assert os.path.exists(os.path.join(out, 'decisions.json'))
+    assert any(n.startswith('skysub_') for n in os.listdir(out))
+    # refuses to overwrite without --force; "reduce" is the same command
+    assert main(['run', d, '-o', out, '-l', lines, '-q']) == 1
+    assert main(['reduce', d, '-o', out, '-l', lines, '-q', '-f', '-t', truth['files'][0] + '=bias']) == 0
+    capsys.readouterr()
+    assert main(['log', out, '-s', 'classify']) == 0
+    assert 'classify' in capsys.readouterr().out
+    assert main(['log', out, '-w']) == 0
+    # errors are one line and exit 1; usage errors exit 2
+    assert main(['run', str(tmp_path/'missing'), '-q']) == 1
+    with pytest.raises(SystemExit) as e:
+        main(['run', d, '--type', 'r0001.fits=banana'])
+    assert e.value.code == 2

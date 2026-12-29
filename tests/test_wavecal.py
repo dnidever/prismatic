@@ -185,3 +185,45 @@ def test_measure_tilt(tilted_arc):
     res2 = measure_tilt(img, res['aperture'], err=noise)
     assert np.max(np.abs(res2['tilt'](sg) - tilt(sg))) < 3e-3
     assert len(res['lines']) >= 10
+
+
+def test_solve_arc_one_call(reference, tmp_path):
+    from prismatic.wavecal import solve_arc, read_linelist
+    refw, refs, ref = reference
+    spec, lam = make_arc(refw, refs, 6000.0, 0.8, 0.03, -0.01, flip=True, seed=11)
+    # line list as a file with a comment, a header word and strengths
+    p = tmp_path/'lamp.txt'
+    with open(p, 'w') as f:
+        f.write('# wave strength\nwavelength strength\n')
+        for w, s in zip(refw, refs):
+            f.write('{:.4f} {:.3f}\n'.format(w, s))
+    w, s = read_linelist(str(p))
+    assert w.size == refw.size and s is not None
+    sol = solve_arc(spec, str(p))
+    assert sol is not None and sol.meta['reliable']
+    x = np.arange(NPIX)
+    lines = sol.meta['lines']
+    lo, hi = int(lines['x'].min()), int(lines['x'].max())
+    err = np.abs(sol(x) - lam)/np.abs(np.gradient(lam))
+    assert err[lo:hi].max() < 0.1
+    m = np.isfinite(lines['wave_lab'])
+    assert m.sum() == sol.nmatch
+    assert np.nanstd(lines['resid_pix']) < 0.1
+
+
+def test_wavecal_command(reference, tmp_path):
+    from prismatic.cli import main
+    refw, refs, ref = reference
+    spec, lam = make_arc(refw, refs, 5500.0, 1.1, 0.05, 0.0, seed=12)
+    np.savetxt(str(tmp_path/'arc.txt'), spec)
+    np.savetxt(str(tmp_path/'lamp.txt'), refw)
+    out = str(tmp_path/'sol')
+    assert main(['wavecal', str(tmp_path/'arc.txt'), '-l', str(tmp_path/'lamp.txt'), '-o', out,
+                 '--json']) == 0
+    d = np.loadtxt(out + '_wave.txt')
+    assert d.shape == (NPIX, 2)
+    assert np.max(np.abs(d[100:-100, 1] - lam[100:-100])/1.1) < 0.1
+    # unrelated lines: no reliable solution, exit status 1
+    rng = np.random.default_rng(1)
+    np.savetxt(str(tmp_path/'other.txt'), np.sort(rng.uniform(3000, 10000, 600)))
+    assert main(['wavecal', str(tmp_path/'arc.txt'), '-l', str(tmp_path/'other.txt'), '-q']) == 1

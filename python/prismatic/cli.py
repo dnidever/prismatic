@@ -1,85 +1,402 @@
-"""Command-line tool.
+"""The ``prismatic`` command.
 
-    prismatic reduce RAWDIR [-o OUTDIR] [--linelist FILE] [--override NAME=TYPE ...]
-    prismatic classify RAWDIR
-    prismatic simulate OUTDIR [--kind fiber|slit]
+Usage follows the common ``tool <command> [options]`` style::
+
+    prismatic run RAWDIR [-o OUTDIR] [-l LINELIST] [options]
+    prismatic classify RAWDIR [options]
+    prismatic wavecal SPECTRUM -l LINELIST [options]
+    prismatic log OUTDIR [--step STEP] [--warnings]
+    prismatic simulate OUTDIR [--kind fiber|slit] [--seed N] [--no-headers]
+    prismatic version
+
+``prismatic <command> --help`` describes each command.  ``reduce`` is kept as
+another name for ``run``.  Exit status: 0 on success, 1 on an error or (for
+``wavecal``) no reliable solution, 2 for a usage error.
 """
 
 import argparse
+import os
 import sys
 
-__all__ = ['main']
+__all__ = ['main', 'build_parser']
+
+TYPES = ('bias', 'dark', 'flat', 'arc', 'science', 'standard')
 
 
-def _overrides(items):
+class CLIError(Exception):
+    """An error to report as one line, without a traceback."""
+
+
+# --------------------------------------------------------------------------
+# argument types
+def _type_pair(text):
+    """FILE=TYPE for --type."""
+    if '=' not in text:
+        raise argparse.ArgumentTypeError('expected FILE=TYPE, got {!r}'.format(text))
+    name, typ = text.split('=', 1)
+    typ = typ.strip().lower()
+    if typ not in TYPES:
+        raise argparse.ArgumentTypeError('unknown frame type {!r} (choose from {})'.format(
+            typ, ', '.join(TYPES)))
+    return os.path.basename(name.strip()), typ
+
+
+def _int_list(text):
+    try:
+        return [int(v) for v in text.replace(' ', '').split(',') if v != '']
+    except ValueError:
+        raise argparse.ArgumentTypeError('expected comma-separated integers, got {!r}'.format(text))
+
+
+def _range(text):
+    try:
+        lo, hi = [float(v) for v in text.replace(' ', '').split(',')]
+    except ValueError:
+        raise argparse.ArgumentTypeError('expected MIN,MAX, got {!r}'.format(text))
+    return (min(lo, hi), max(lo, hi))
+
+
+def _generic_pair(text):
+    if '=' not in text:
+        raise argparse.ArgumentTypeError('expected NAME=VALUE, got {!r}'.format(text))
+    k, v = text.split('=', 1)
+    return k.strip(), v.strip()
+
+
+def _overrides(a):
+    """Collect the override options into the dict that reduce() takes."""
     out = {}
-    for it in items or []:
-        if '=' not in it:
-            raise SystemExit('override must look like NAME=VALUE: {}'.format(it))
-        k, v = it.split('=', 1)
+    for k, v in getattr(a, 'override', None) or []:
         if k in ('gain', 'readnoise'):
             v = float(v)
+        elif k == 'sky_fibers':
+            v = _int_list(v)
         out[k] = v
+    for name, typ in getattr(a, 'type', None) or []:
+        out[name] = typ
+    for key in ('gain', 'readnoise', 'kind'):
+        v = getattr(a, key, None)
+        if v is not None:
+            out[key] = v
+    if getattr(a, 'sky_fibers', None) is not None:
+        out['sky_fibers'] = a.sky_fibers
     return out
 
 
-def main(argv=None):
-    p = argparse.ArgumentParser(prog='prismatic', description='Spectral reduction with no setup.')
-    sub = p.add_subparsers(dest='cmd', required=True)
+def _check_exists(path):
+    if not os.path.exists(path):
+        raise CLIError('{}: no such file or directory'.format(path))
 
-    r = sub.add_parser('reduce', help='reduce a directory of raw frames')
-    r.add_argument('raw')
-    r.add_argument('-o', '--outdir', default='prismatic_out')
-    r.add_argument('--linelist', help='lamp line wavelengths, one per line (first column)')
-    r.add_argument('--override', action='append', metavar='NAME=VALUE',
-                   help='frame type (r0001.fits=arc), gain=1.5, readnoise=3, kind=slit')
 
-    c = sub.add_parser('classify', help='only sort the frames and print what they are')
-    c.add_argument('raw')
-    c.add_argument('--override', action='append', metavar='NAME=TYPE')
+def _read_spectrum(path, ext=None, column=None):
+    """Read a 1D spectrum: a FITS image or table, or a text file."""
+    import numpy as np
+    _check_exists(path)
+    low = path.lower()
+    if low.endswith(('.fits', '.fit', '.fts', '.fits.gz', '.fit.gz')):
+        from astropy.io import fits
+        with fits.open(path) as hl:
+            hdus = [hl[ext]] if ext is not None else [h for h in hl if h.data is not None]
+            for h in hdus:
+                d = h.data
+                if d is None:
+                    continue
+                if getattr(d, 'names', None):                      # table
+                    names = [n.lower() for n in d.names]
+                    want = (column or 'flux').lower()
+                    if want not in names:
+                        raise CLIError('{}: no column {!r} (columns: {})'.format(
+                            path, want, ', '.join(d.names)))
+                    return np.asarray(d[d.names[names.index(want)]], float).ravel()
+                d = np.asarray(d, float)
+                if d.ndim == 1:
+                    return d
+                if d.ndim == 2 and min(d.shape) == 1:
+                    return d.ravel()
+                raise CLIError('{}: the data are {}-dimensional; give a 1D spectrum '
+                               '(or --ext for another HDU)'.format(path, d.ndim))
+        raise CLIError('{}: no data found'.format(path))
+    try:
+        arr = np.loadtxt(path, comments=('#', '%'), ndmin=2)
+    except ValueError as e:
+        raise CLIError('{}: could not read as text ({})'.format(path, e))
+    if column is not None:
+        return arr[:, int(column)]
+    return arr[:, -1]           # one column: flux; two or more: the last is the flux
 
-    s = sub.add_parser('simulate', help='write a synthetic night of raw frames')
-    s.add_argument('outdir')
-    s.add_argument('--kind', default='fiber', choices=['fiber', 'slit'])
-    s.add_argument('--seed', type=int, default=0)
 
-    a = p.parse_args(argv)
-    if a.cmd == 'reduce':
-        from .pipeline import reduce
-        R = reduce(a.raw, linelist=a.linelist, overrides=_overrides(a.override), outdir=a.outdir)
+def _add_override_options(p, detector=True):
+    g = p.add_argument_group('overrides (each replaces an automatic decision)')
+    g.add_argument('-t', '--type', action='append', type=_type_pair, metavar='FILE=TYPE',
+                   help="set a frame's type, e.g. r0042.fits=arc (repeatable)")
+    if detector:
+        g.add_argument('--gain', type=float, metavar='E_PER_ADU', help='detector gain')
+        g.add_argument('--readnoise', type=float, metavar='ADU', help='read noise')
+        g.add_argument('--kind', choices=['fiber', 'slit'], help='aperture kind')
+        g.add_argument('--sky-fibers', type=_int_list, metavar='I,J,...',
+                       help='indices of the sky fibres, e.g. 3,17,29')
+    g.add_argument('--override', action='append', type=_generic_pair, metavar='NAME=VALUE',
+                   help=argparse.SUPPRESS)
+
+
+def _add_output_options(p):
+    g = p.add_argument_group('output')
+    v = g.add_mutually_exclusive_group()
+    v.add_argument('-v', '--verbose', action='store_true',
+                   help='more detail, and tracebacks on errors')
+    v.add_argument('-q', '--quiet', action='store_true', help='print only errors')
+
+
+# --------------------------------------------------------------------------
+def build_parser():
+    from . import __version__
+    p = argparse.ArgumentParser(
+        prog='prismatic',
+        description='Automated reduction of astronomical spectra: point it at a directory '
+                    'of raw frames, with no setup file.',
+        epilog='Run "prismatic <command> --help" for the options of a command.')
+    p.add_argument('-V', '--version', action='version', version='prismatic ' + __version__)
+    sub = p.add_subparsers(dest='command', metavar='<command>')
+    sub.required = True
+
+    r = sub.add_parser('run', aliases=['reduce'], help='reduce a directory of raw frames',
+                       description='Reduce a directory of raw frames: classify them, calibrate '
+                                   'the detector, trace the apertures, solve the wavelengths and '
+                                   'extract the spectra.  Every decision is written to '
+                                   'OUTDIR/decisions.json.')
+    r.add_argument('raw', metavar='RAWDIR', help='directory (or glob) of raw FITS frames')
+    r.add_argument('-o', '--outdir', default='prismatic_out', metavar='OUTDIR',
+                   help='where to write the products (default: %(default)s)')
+    r.add_argument('-l', '--linelist', metavar='FILE',
+                   help='lamp line wavelengths, one per line (first column is used)')
+    r.add_argument('--no-wavelength', action='store_true', help='skip the wavelength solution')
+    r.add_argument('-f', '--force', action='store_true',
+                   help='write into OUTDIR even if it already holds products')
+    _add_override_options(r)
+    _add_output_options(r)
+
+    c = sub.add_parser('classify', help='sort the frames and print what each one is',
+                       description='Classify the frames only (no reduction) and print a table '
+                                   'of types and confidences, with any disagreements with the '
+                                   'headers.')
+    c.add_argument('raw', metavar='RAWDIR')
+    c.add_argument('--json', action='store_true', help='print the table as JSON')
+    _add_override_options(c, detector=False)
+    _add_output_options(c)
+
+    w = sub.add_parser('wavecal', help='blind wavelength solution of one arc spectrum',
+                       description='Solve the wavelength scale of a 1D arc (or sky emission) '
+                                   'spectrum against a line list, with no prior on the range, '
+                                   'dispersion or direction ("astrometry.net for arcs").  '
+                                   'Reports the solution, the matched lines and a false-alarm '
+                                   'probability.')
+    w.add_argument('spectrum', metavar='SPECTRUM',
+                   help='1D spectrum: FITS image or table (column "flux"), or a text file '
+                        '(last column is the flux)')
+    w.add_argument('-l', '--linelist', required=True, metavar='FILE',
+                   help='laboratory wavelengths in the first column (strengths optional, second)')
+    w.add_argument('-o', '--output', metavar='PREFIX',
+                   help='write PREFIX_wave.txt (pixel, wavelength) and PREFIX_lines.ecsv')
+    w.add_argument('--deg', type=int, default=4, help='highest polynomial degree (default 4)')
+    w.add_argument('--wave-range', type=_range, metavar='MIN,MAX',
+                   help='prior: wavelength range covered (only narrows the search)')
+    w.add_argument('--disp-range', type=_range, metavar='MIN,MAX',
+                   help='prior: |dispersion| in wavelength per pixel')
+    w.add_argument('--nsigma', type=float, default=5.0, help='line detection threshold (default 5)')
+    w.add_argument('--ext', type=int, help='FITS HDU to read')
+    w.add_argument('--column', help='table column (FITS name or text column index)')
+    w.add_argument('--json', action='store_true', help='print the result as JSON')
+    _add_output_options(w)
+
+    lg = sub.add_parser('log', help='show the decision log of a reduction',
+                        description='Print the decision log written by "prismatic run".')
+    lg.add_argument('path', metavar='OUTDIR', help='product directory or decisions.json file')
+    lg.add_argument('-s', '--step', action='append', metavar='STEP',
+                    help='only these steps, e.g. classify, detector, wavecal (repeatable)')
+    lg.add_argument('-w', '--warnings', action='store_true', help='only warnings')
+
+    sm = sub.add_parser('simulate', help='write a synthetic night of raw frames',
+                        description='Write a synthetic night (biases, darks, flats, arcs, '
+                                    'science frames and a standard) with a known answer in '
+                                    'OUTDIR/truth.json, and its lamp line list.')
+    sm.add_argument('outdir', metavar='OUTDIR')
+    sm.add_argument('--kind', default='fiber', choices=['fiber', 'slit'],
+                    help='fibres or a slit mask (default: %(default)s)')
+    sm.add_argument('--seed', type=int, default=0, help='random seed (default: %(default)s)')
+    sm.add_argument('--no-headers', action='store_true', help='write no header keywords')
+
+    sub.add_parser('version', help='print the version')
+    return p
+
+
+# --------------------------------------------------------------------------
+def cmd_run(a):
+    from .pipeline import reduce
+    _check_exists(a.raw)
+    if a.linelist is not None and not os.path.isfile(a.linelist):
+        raise CLIError('{}: line list not found'.format(a.linelist))
+    if os.path.exists(os.path.join(a.outdir, 'decisions.json')) and not a.force:
+        raise CLIError('{} already holds a reduction; use --force to overwrite'.format(a.outdir))
+    if a.linelist is None and not a.no_wavelength and not a.quiet:
+        print('note: no line list given (-l), so wavelengths will not be solved', file=sys.stderr)
+    R = reduce(a.raw, linelist=None if a.no_wavelength else a.linelist,
+               overrides=_overrides(a), outdir=a.outdir,
+               solve_wavelength=not a.no_wavelength, verbose=a.verbose)
+    if not a.quiet:
         print(R.summary())
-        print('products written to', a.outdir)
-    elif a.cmd == 'classify':
-        import numpy as np
-        from .io import read_frames
-        from .detector import find_overscan, subtract_overscan
-        from .classify import classify_frames
-        from .pipeline import DecisionLog
-        fr = read_frames(a.raw)
-        if not fr:
-            raise SystemExit('no FITS images in {}'.format(a.raw))
-        p99 = [np.percentile(f.data[::4, ::4], 99) for f in fr]
-        bright = fr[int(np.argmax(p99))]
-        sec = find_overscan(bright.data, others=[f.data for f in fr if f.shape == bright.shape][:30])
-        ims = [subtract_overscan(f.data, sec) if f.shape == bright.shape else f.data for f in fr]
-        log = DecisionLog()
-        types, conf, feats, axis = classify_frames(
-            ims, exptimes=[f.exptime for f in fr], header_types=[f.header_type for f in fr],
-            names=[f.name for f in fr], rn=sec['noise'], log=log, overrides=_overrides(a.override))
-        print('dispersion axis:', axis)
-        for f, t, c_ in zip(fr, types, conf):
-            print('{:30s} {:9s} {:4.0%}   header: {}'.format(f.name, t, c_, f.header_type_raw))
-        warns = [e for e in log if e['decision'] == 'warning']
-        for e in warns:
-            print('warning:', e['subject'], e.get('note', ''))
-    elif a.cmd == 'simulate':
-        from .simulate import simulate_night
-        truth = simulate_night(a.outdir, kind=a.kind, seed=a.seed)
-        import numpy as np
-        np.savetxt(a.outdir.rstrip('/') + '_linelist.txt', truth['linelist'], fmt='%.4f')
-        print('wrote {:d} frames to {:s}; line list in {:s}_linelist.txt'.format(
-            len(truth['files']), a.outdir, a.outdir.rstrip('/')))
+        nwarn = sum(1 for e in R.log if e['decision'] == 'warning')
+        print('products written to {}/  ({} warning{}; see "prismatic log {} -w")'.format(
+            a.outdir.rstrip('/'), nwarn, '' if nwarn == 1 else 's', a.outdir))
     return 0
+
+
+def cmd_classify(a):
+    import json
+    import numpy as np
+    from .io import read_frames
+    from .detector import find_overscan, subtract_overscan
+    from .classify import classify_frames
+    from .pipeline import DecisionLog
+    _check_exists(a.raw)
+    fr = read_frames(a.raw)
+    if not fr:
+        raise CLIError('no FITS images in {}'.format(a.raw))
+    p99 = [np.percentile(f.data[::4, ::4], 99) for f in fr]
+    bright = fr[int(np.argmax(p99))]
+    same = [f for f in fr if f.shape == bright.shape]
+    sec = find_overscan(bright.data, others=[f.data for f in same][:30])
+    ims = [subtract_overscan(f.data, sec) if f.shape == bright.shape else f.data for f in fr]
+    log = DecisionLog()
+    types, conf, feats, axis = classify_frames(
+        ims, exptimes=[f.exptime for f in fr], header_types=[f.header_type for f in fr],
+        names=[f.name for f in fr], rn=sec['noise'], log=log, overrides=_overrides(a))
+    warns = [e for e in log if e['decision'] == 'warning']
+    if a.json:
+        print(json.dumps({'dispersion_axis': axis,
+                          'frames': [{'name': f.name, 'type': t, 'confidence': round(c, 3),
+                                      'header_type': f.header_type}
+                                     for f, t, c in zip(fr, types, conf)],
+                          'warnings': [{'frame': e['subject'], 'note': e.get('note', '')}
+                                       for e in warns]}, indent=1))
+        return 0
+    if not a.quiet:
+        w = max(len(f.name) for f in fr)
+        print('dispersion axis: {}'.format(axis))
+        print('{:{w}s}  {:9s} {:>5s}  {}'.format('frame', 'type', 'conf', 'header', w=w))
+        for f, t, c in zip(fr, types, conf):
+            print('{:{w}s}  {:9s} {:5.0%}  {}'.format(f.name, t, c, f.header_type or '-', w=w))
+    for e in warns:
+        print('warning: {}: {}'.format(e['subject'], e.get('note', '')), file=sys.stderr)
+    return 0
+
+
+def cmd_wavecal(a):
+    import json
+    import numpy as np
+    from .wavecal import solve_arc
+    flux = _read_spectrum(a.spectrum, ext=a.ext, column=a.column)
+    if not os.path.isfile(a.linelist):
+        raise CLIError('{}: line list not found'.format(a.linelist))
+    sol = solve_arc(flux, a.linelist, deg=a.deg, wave_range=a.wave_range,
+                    disp_range=a.disp_range, nsigma=a.nsigma, verbose=a.verbose)
+    if sol is None:
+        if a.json:
+            print(json.dumps({'solved': False}))
+        elif not a.quiet:
+            print('no solution found', file=sys.stderr)
+        return 1
+    x = np.arange(flux.size, dtype=float)
+    wave = sol(x)
+    lines = sol.meta['lines']
+    m = sol.meta
+    info = {'solved': True, 'reliable': bool(m.get('reliable')), 'p_false': float(m.get('p_false', 1)),
+            'wave_start': float(wave[0]), 'wave_end': float(wave[-1]),
+            'dispersion_mid': float(sol.dispersion(x[x.size//2])),
+            'nlines': int(sol.nlines), 'nmatch': int(sol.nmatch), 'rms_pix': float(sol.rms_pix),
+            'degree': int(m.get('deg', -1))}
+    if a.output:
+        np.savetxt(a.output + '_wave.txt', np.column_stack([x, wave]), fmt=['%d', '%.6f'],
+                   header='pixel wavelength  (prismatic wavecal, p_false={:.2g})'.format(info['p_false']))
+        lines.write(a.output + '_lines.ecsv', overwrite=True)
+    if a.json:
+        print(json.dumps(info, indent=1))
+    elif not a.quiet:
+        print('wavelength  {:.3f} -> {:.3f}   dispersion {:+.5f} per pixel (centre)'.format(
+            info['wave_start'], info['wave_end'], info['dispersion_mid']))
+        print('matched     {:d} of {:d} lines   rms {:.3f} px   degree {:d}'.format(
+            info['nmatch'], info['nlines'], info['rms_pix'], info['degree']))
+        print('p_false     {:.2g}   {}'.format(
+            info['p_false'], 'RELIABLE' if info['reliable'] else 'NOT RELIABLE (treat with care)'))
+        if a.verbose:
+            print('\n{:>10s} {:>12s} {:>12s} {:>8s}'.format('pixel', 'lab', 'fit', 'resid px'))
+            for r in lines:
+                if np.isfinite(r['wave_lab']):
+                    print('{:10.3f} {:12.4f} {:12.4f} {:8.3f}'.format(
+                        r['x'], r['wave_lab'], r['wave_fit'], r['resid_pix']))
+        if a.output:
+            print('wrote {0}_wave.txt and {0}_lines.ecsv'.format(a.output))
+    return 0 if info['reliable'] else 1
+
+
+def cmd_log(a):
+    from .pipeline import DecisionLog
+    path = a.path
+    if os.path.isdir(path):
+        path = os.path.join(path, 'decisions.json')
+    if not os.path.isfile(path):
+        raise CLIError('{}: no decision log found'.format(path))
+    log = DecisionLog.read(path)
+    if a.warnings:
+        ws = [e for e in log if e['decision'] == 'warning' and (not a.step or e['step'] in a.step)]
+        for e in ws:
+            print('[{}] {}: {}'.format(e['step'], e['subject'], e.get('note', '')))
+        if not ws:
+            print('no warnings')
+        return 0
+    print(log.summary(steps=a.step))
+    return 0
+
+
+def cmd_simulate(a):
+    import numpy as np
+    from .simulate import simulate_night
+    truth = simulate_night(a.outdir, kind=a.kind, seed=a.seed,
+                           headers='none' if a.no_headers else 'full')
+    lines = os.path.join(a.outdir, 'linelist.txt')
+    np.savetxt(lines, truth['linelist'], fmt='%.4f')
+    print('wrote {:d} frames to {}/ (truth in truth.json, lamp lines in linelist.txt)'.format(
+        len(truth['files']), a.outdir.rstrip('/')))
+    print('reduce them with:  prismatic run {} -l {}'.format(a.outdir, lines))
+    return 0
+
+
+def cmd_version(a):
+    from . import __version__
+    print('prismatic ' + __version__)
+    return 0
+
+
+COMMANDS = {'run': cmd_run, 'reduce': cmd_run, 'classify': cmd_classify, 'wavecal': cmd_wavecal,
+            'log': cmd_log, 'simulate': cmd_simulate, 'version': cmd_version}
+
+
+def main(argv=None):
+    p = build_parser()
+    a = p.parse_args(argv)
+    try:
+        return COMMANDS[a.command](a)
+    except CLIError as e:
+        print('prismatic {}: error: {}'.format(a.command, e), file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print('interrupted', file=sys.stderr)
+        return 130
+    except Exception as e:                     # report, with a traceback only if asked
+        if getattr(a, 'verbose', False):
+            raise
+        print('prismatic {}: error: {}: {}  (use -v for the traceback)'.format(
+            a.command, type(e).__name__, e), file=sys.stderr)
+        return 1
 
 
 if __name__ == '__main__':
