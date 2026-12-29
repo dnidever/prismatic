@@ -1,0 +1,185 @@
+# Prismatic design
+
+Status: draft, 2026-12-28. This describes where Prismatic is going. The code does not do most of this yet.
+
+## 1. Purpose
+
+Prismatic turns raw spectroscopic exposures into calibrated 1D (and 2D) spectra for nearly any kind of spectrograph: long slit, multislit masks, slitlets, fibres, echelle, image slicers, and slitless data.
+
+What sets it apart from existing codes:
+
+- **Works out of the box.** Point it at a directory of raw frames and get spectra back. No instrument module, no setup file, no hand-made list of which frame is which. PypeIt, for example, reduces well once set up, but setting it up takes real time.
+- **Figures things out from the data.** It sorts frames into bias, dark, flat, arc, science, standard and twilight; finds the dispersion axis; groups frames by instrument setup; builds traces and slit edges from the flats; and solves the wavelength scale from the arcs, without being told any of it.
+- **One extraction model for every case.** Every kind of extraction is a special case of a single weighted linear model of the 2D image. Overlapping fibres and blended spectra are handled by fitting them jointly.
+
+Related codes, to borrow from and interoperate with rather than compete with everywhere: PypeIt (slit/echelle reduction, Kelson-style sky subtraction), astropy specreduce, PyReduce (echelle), DESI specter / gpu_specter (spectroperfectionism).
+
+## 2. Principles
+
+1. **No configuration needed; everything can be overridden.** Every automatic decision can be replaced by one keyword argument or one line in an optional config file.
+2. **Smart, and honest about it.** Each automatic decision is recorded with the evidence used and a confidence score. When confidence is low, Prismatic says so and stops (or flags the output) rather than quietly producing a wrong spectrum.
+3. **Pixels first, headers as hints.** Frame types and setups are decided from the image content. Header keywords, when present and understood, raise or lower confidence but are never required.
+4. **No resampling of raw pixels.** Sky and object are modelled on the native pixel grid. Rectified 2D images are only a display product.
+5. **General by construction.** Instrument-specific knowledge lives in optional hint files (known line lamps, detector layout, typical dispersion). Not having one never blocks a reduction.
+6. **Propagated errors and masks everywhere.** Every product carries an inverse variance and a bad-pixel mask.
+
+## 3. Modes covered
+
+| Mode | How it maps onto the core |
+|---|---|
+| Fibre (single, multi-object, bundles) | Narrow apertures: a trace plus a profile across it |
+| Long slit | One wide aperture; object profile and sky fitted together along the slit |
+| Multislit mask / slitlets | Many wide apertures, each with its own edges, tilt and wavelength solution |
+| Echelle (incl. cross-dispersed) | Each order is an aperture; the wavelength solution is shared across orders |
+| Image slicer IFU | Many short slits |
+| Slitless / grism | Apertures from source positions; overlaps handled by the joint linear model |
+
+## 4. Core model: the aperture map
+
+The central object is an **Aperture**: the mapping between detector pixels and spectral coordinates for one slit, slitlet, fibre or order.
+
+    (x, y)  <->  (lambda, u)
+
+- `lambda` is wavelength (or, before the wavelength solution exists, the position `s` along the trace).
+- `u` is the position across the aperture (for slits, the position along the slit; for fibres, the offset from the centre).
+
+An aperture has:
+
+- **Centreline**: a curve (x(s), y(s)), parameterized by distance along the trace, stored as a spline through vertices. A polynomial in x or in y is available as a special case. Nothing assumes the trace runs along x or is single-valued in x.
+- **Edges**: for slits, the lower and upper edges u = ±w(s)/2. For fibres there are no hard edges; the profile sets the extent.
+- **Tilt field**: the direction of constant wavelength at each point, which in general is not perpendicular to the centreline. It is measured from arc and sky lines.
+- **Wavelength solution**: lambda(s), refined to lambda(s, u) through the tilt.
+- **Profile** P(u; s) across the aperture: Gaussian with sigma(s), Gauss–Hermite, or an empirical spline. For extended objects in slits the object profile is fitted from the data.
+- **Slit illumination**: relative throughput along u, from flats or twilight frames.
+
+A **Trace** is the narrow case of an Aperture. The **ApertureSet** holds every aperture on a detector and answers questions such as which aperture(s) contribute to a pixel, footprints, and overlaps.
+
+Key operations: `to_spectral(x, y) -> (lambda, u)`, `to_pixel(lambda, u) -> (x, y)`, `footprint()`, `overlap(other)`, serialization to and from FITS/ASDF.
+
+## 5. Extraction: one linear model
+
+The image is modelled as
+
+    D(pixel) = sum over apertures a, samples k of  f[a,k] * A[a,k](pixel)  +  sky(pixel)  +  noise
+
+- `A[a,k]` is the response of sample k of aperture a: its profile in u, spread in the dispersion direction over the pixels that sample touches (from the aperture map), weighted by the fraction of each pixel covered.
+- `sky` is expanded in a smooth basis: b-splines in lambda with a low-order dependence in u (Kelson 2003), fitted on native pixels. The sky lines therefore come out sharp even when the slit is tilted.
+- The solve is sparse weighted least squares, weighted by the inverse variance and the bad-pixel mask, in overlapping blocks along the dispersion direction so memory stays bounded.
+
+The familiar methods are special cases:
+
+| Method | Choice in the model |
+|---|---|
+| Boxcar | Flat profile inside a window, no overlaps |
+| Horne / Marsh optimal | Fitted profile, one aperture at a time, iterative outlier rejection |
+| Joint fibre extraction | All overlapping apertures solved together |
+| Spectroperfectionism (Bolton & Schlegel 2010) | 2D PSF in A, then the decorrelating resolution matrix |
+
+Default: profile-weighted extraction with joint fitting where apertures overlap. Spectroperfectionism is optional, for fibre instruments with a well-measured 2D PSF, because PSF errors turn into ringing.
+
+Outputs per aperture: flux, inverse variance, mask, sky, wavelength, and the resolution (or the resolution matrix for spectroperfectionism). Also a 2D model image and residual image, which are the main diagnostic.
+
+## 6. The automatic layer
+
+Everything here produces inputs for the core and can be replaced by user input.
+
+1. **Ingest.** Read every frame; record shape, binning, exposure time and whatever header keys are understood. Find overscan and prescan regions from the data (a flat, constant strip at the edge) and combine amplifiers.
+2. **Detector basics.** Bias level, read noise and gain: from headers if present, otherwise from bias frames and the variance of flat pairs.
+3. **Frame classification.** Features from each image: overall level relative to the bias, spatial structure, fraction of the detector lit, how peaked the signal is along the dispersion direction, cosmic-ray rate per second of exposure, and how alike frames are to each other. Each frame gets a type and a confidence. Approach, in stages:
+   - **Stage 1: features plus rules.** Needs no training data, works from day one, and every decision can be explained in the decision log.
+   - **Stage 2: a learned classifier on the same features** (e.g. gradient-boosted trees), behind the same interface. Training labels come almost for free from archive header keywords (IMAGETYP / OBSTYPE): noisy, but plentiful.
+   - **Stage 3, only if needed: a small neural network on downsampled images**, for the cases features miss.
+   - Frames are also judged **as a set**, not one at a time: arcs share line positions with each other, flats look like each other, plus exposure times and the order of the night. This context resolves most ambiguous cases.
+
+   First guesses for the rules:
+
+   | Frame | Signature |
+   |---|---|
+   | Bias | No structure, at the bias level, zero exposure time |
+   | Dark | Like bias plus counts that scale with exposure time, hot pixels |
+   | Flat | Bright, smooth light filling the apertures, little structure along dispersion |
+   | Arc | Sparse narrow emission lines at the same positions in every aperture |
+   | Science | Faint continuum plus sky lines, many cosmic rays, long exposure |
+   | Standard | One bright continuum source, short exposure |
+   | Twilight | Solar absorption spectrum filling the slit |
+
+4. **Dispersion axis.** From the direction of the structure in the flat (the structure tensor of the image). Allowed to vary across the detector for echelle and slicer formats.
+5. **Setup grouping.** Frames are grouped by instrument setup by comparing their flat trace patterns and arc line patterns, not by header keywords alone.
+6. **Apertures from flats.** Find traces or slit edges in the combined flat (extending the existing `traceim` / `tracematch` code), fit centrelines, edges and profiles, and number them consistently across a setup. Decide fibre vs slit from the width and shape of the profile.
+7. **Tilts.** From arc lines, refined with sky lines in the science frames.
+8. **Wavelength solution with no prior.** A main goal of the project, and something that could stand as a tool of its own. Treated like "astrometry.net for arcs":
+   - detect arc lines and their positions along each aperture;
+   - build patterns from groups of lines (spacing ratios do not depend on the zero point or the scale of the dispersion);
+   - match them against a hash of patterns from lamp line lists (Ne, Ar, Hg, Kr, Xe, Cu, ThAr, FeAr, ...), which also identifies the lamp;
+   - confirm by fitting a full solution and counting matched lines; refine with sky lines; share the solution across apertures and orders.
+   Hint files with a rough dispersion or wavelength range make this faster but are not required. This is the hardest piece and the highest risk.
+9. **Flat fielding and illumination.** Pixel flat, aperture profile and slit illumination from the flats and twilight frames.
+10. **Flux calibration** (later): find standards, identify the star (coordinates or spectral matching), derive the sensitivity function.
+
+Every step writes an entry to a **decision log**: what was decided, from what evidence, with what confidence. The log is saved with the products and can be edited and fed back in as overrides.
+
+## 7. Entry points
+
+    import prismatic
+    result = prismatic.reduce("path/to/raw/")         # everything automatic
+    result.summary()                                   # what it found and decided, with confidence
+    result = prismatic.reduce("path/", overrides={"frame123.fits": "arc"})
+
+The same steps can be called on their own: `classify(frames)`, `find_apertures(flat)`, `solve_wavelength(arc, apertures)`, `extract(image, apertures, ...)`. A command-line tool `prismatic reduce path/` wraps `reduce`.
+
+## 8. Package layout (proposed)
+
+    prismatic/
+      io/          reading frames, headers, writing products
+      detector/    overscan, bias, gain, read noise, bad pixels
+      classify/    frame features, classification, setup grouping
+      aperture/    Aperture, Trace, ApertureSet, profiles, tilts
+      tracing/     finding traces and slit edges in flats
+      wavecal/     line detection, pattern matching, wavelength solutions, line lists
+      extract/     linear model, sky basis, solvers, spectroperfectionism
+      calib/       flat fielding, illumination, flux calibration
+      pipeline/    reduce() driver, decision log, overrides
+      hints/       optional instrument hint files
+      utils/       Gaussian estimators (current gauss.py), robust statistics, plotting
+
+## 9. Testing
+
+- **Synthetic images** with known answers: curved, steep, tilted and overlapping traces; slits with tilted sky lines; echelle formats. Checks that flux and inverse variance come back correctly (residuals normalized by the errors have unit scatter).
+- **A collection of real raw data** from many instruments, with the frame types and good reductions known. This is the real specification for "works out of the box". The archive-reduction project (reducing archive data that comes without reduced spectra) is both a user of Prismatic and the main source of this test data.
+- Tests run in CI on the synthetic set and a small real subset.
+
+## 10. Existing code: keep or replace
+
+| Code | Plan |
+|---|---|
+| `gauss.py` (fast Gaussian estimators) | Keep, move to `utils` |
+| `trace.py`: `traceim`, `tracematch`, `tracegauss` | Keep as the starting point for `tracing`; have them output Aperture objects |
+| `trace.py`: `hornetrace`, `marshtrace` | Keep the profile-fitting ideas for the profile models |
+| `trace.py`: `Trace`, `Traces` classes (incl. the uncommitted vertex/poly refactor) | Replace with `Aperture` / `Trace` / `ApertureSet`; reuse the footprint, mask and overlap logic |
+| `extract.py`: boxcar, Horne, PSF, column solve for many fibres | Replace with the linear model; use them as reference results in tests |
+| `specperfect.py` (2D Gaussian PSF, Bolton & Schlegel solve) | Keep the method; make it sparse and blocked inside `extract` |
+| `identify.py` | Starting point for `wavecal` |
+| `psf.py` | Empty stub; drop |
+
+Milestone 1 (branch `milestone1-clean-base`, 2026-12-28) fixed what blocked importing and running: the missing `utils` module (added, with `weightedregression`), the hard `doppler` and `prometheus` imports, leftover `pdb.set_trace()` stops, the broken duplicate `extract()`, mixed tabs, and modern packaging (`pyproject.toml`, tests, CI). It also fixed three real bugs found by the synthetic tests: `tracegauss` stored profiles at the wrong index (every trace after the first lost its profiles), `gpars1` compared arrays of different length in its log-fit branch, and `quadratic_bisector` returned `None` (numba no longer accepts that). `trace()` is now a short driver (`traceim` → `tracematch` → `tracegauss`); the old version is kept as `_trace_legacy`.
+
+Known issues left for later milestones: traced widths come out ~3% high, so PSF extraction is ~2% high; `kind='optimal'` returns exactly the boxcar answer; the legacy multi-fibre `extract()` returns only the last column; `marshtrace`, `identify` and vertex traces raise `NotImplementedError`; on a fresh install `dlnpyutils` needs `pandas` and `dill`, which it does not declare (listed in Prismatic's dependencies for now).
+
+## 11. Milestones
+
+1. **Clean base**: package imports, modern packaging, test suite running, current behaviour kept on a branch for reference.
+2. **Aperture core**: Aperture/Trace/ApertureSet with the coordinate map, profiles, footprints, serialization; synthetic tests.
+3. **Linear extraction**: sparse solver, sky basis, boxcar/optimal/joint as special cases; synthetic tests including overlaps and tilted slits.
+4. **Apertures from flats**: tracing produces ApertureSets for fibre and slit data; first real data.
+5. **Wavelength solution**: line detection, blind pattern matching, tilts.
+6. **Automatic layer**: classification, setup grouping, decision log, `reduce()`.
+7. **Real-data collection**: a growing set of instruments run end to end, tied to the archive project.
+8. **Later**: flux calibration, spectroperfectionism, slitless, IFU cubes.
+
+## 12. Open questions
+
+- File format for products: multi-extension FITS (most familiar) vs ASDF (natural for aperture maps and splines). Possibly FITS for spectra, ASDF for calibrations.
+- How far to share models across apertures (e.g. one 2D wavelength model across all orders or fibres, vs per-aperture fits followed by smoothing).
+- Whether to read and write PypeIt calibrations (slit edges, wavelength solutions) for interoperability.
+- Which real instruments form the first test collection.
+- GPU support for the extraction solve (worth it for large fibre instruments) — not before the CPU version is solid.

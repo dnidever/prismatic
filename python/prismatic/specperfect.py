@@ -398,7 +398,7 @@ def test():
 
 
 from scipy.optimize import curve_fit
-from prometheus.models import gaussian2d
+# uses this module's own gaussian2d (was prometheus.models.gaussian2d)
 def gauss2d(xdata,*pars):
   x,y = xdata
   return gaussian2d(x,y,pars).ravel()

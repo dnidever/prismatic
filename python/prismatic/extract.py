@@ -7,10 +7,8 @@ from dlnpyutils import utils as dln,robust
 # Astropy tools:
 from astropy.io import fits
 from astropy.time import Time
-from doppler.spec1d import Spec1D
 from scipy.ndimage import median_filter,generic_filter
 from scipy.signal import argrelextrema
-from sklearn.linear_model import LinearRegression
 from numba import njit
 from . import utils
 
@@ -62,8 +60,7 @@ def profilefit(x,y,cenlimits=None,siglimits=None):
         bnds[1][2] = siglimits[1]
         p0[2] = np.mean(siglimits)        
     if np.sum((bnds[0][:] >= bnds[1][:]))>0:
-        print('problem in profilefit')
-        import pdb; pdb.set_trace()
+        raise ValueError('profilefit: lower bounds must be below upper bounds')
 
     try:
         pars,cov = dln.gaussfit(x,y,initpar=p0,bounds=bnds,binned=True)
@@ -122,8 +119,7 @@ def tracing(im,err,ytrace=None,step=15,nbin=25):
         if np.sum(~np.isfinite(profileclip))>0:
             continue
         if len(yclip)==0:
-            print('no pixels')
-            import pdb; pdb.set_trace()
+            raise RuntimeError('tracing: no pixels in the profile')
         # Limit central position using input ytrace
         #  and limit sigma
         if ytrace is not None and np.array(ytrace).size>1:
@@ -168,8 +164,7 @@ def tracing(im,err,ytrace=None,step=15,nbin=25):
         if np.sum(~np.isfinite(profileclip))>0:
             continue        
         if len(yclip)==0:
-            print('no pixels')
-            import pdb; pdb.set_trace()
+            raise RuntimeError('tracing: no pixels in the profile')
         # Limit central position using input ytrace
         #  and limit sigma
         if ytrace is not None and np.array(ytrace).size>1:
@@ -206,7 +201,9 @@ def optimalpsf(im,ytrace,err=None,off=10,backoff=50,smlen=31):
     med = np.nanmedian(im[yblo:ybhi,:],axis=0)
     medim = np.zeros(nback).reshape(-1,1) + med.reshape(1,-1)
     subim = im[yblo:ybhi,:]-medim
-    suberr = imerr[yblo:ybhi,:]
+    if err is None:
+        err = np.sqrt(np.maximum(im*10000/np.max(im),1))
+    suberr = err[yblo:ybhi,:]
     # Make sure the arrays are float64
     subim = subim.astype(float)
     suberr = suberr.astype(float)    
@@ -235,111 +232,6 @@ def optimalpsf(im,ytrace,err=None,off=10,backoff=50,smlen=31):
 
     return psf
 
-def extract(image,errim=None,kind='psf',recenter=False,skyfit=False):
-    """
-    Extract the spectrum from an image.
-
-    Parameters
-    ----------
-    image : numpy array
-       The 2D image with the spectrum to extract.
-    errim : numpy array, optional
-       The 2D uncertainty image for "image".
-    kind : str, optional
-       The type of extraction to perform:
-         boxcar, psf, optional, perfectionism
-    recenter : bool, optional
-       Recenter the PSF on the image.  Default is False.
-    skyfit : bool, optional
-       Fit background for each column.  Default is False.
-
-    Returns
-    -------
-    tab : table
-       Table of extracted results.  At minimum has "flux".  The
-         exact columns will depend on the input parameters.
-
-    Example
-    -------
-       
-    tab = extract(im,err,kind='psf')
-
-    """
-    # Get subimage
-    slc = self.slice(nsigma=5)
-    mask = self.mask(nsigma=5)
-    xr = [slc[1].start,slc[1].stop]
-    yr = [slc[0].start,slc[0].stop]
-    im = image[slc]
-    if errim is not None:
-        err = errim[slc]
-    else:
-        err = None
-    psf = self.model(xr=xr,yr=yr)
-    # Recenter
-    if recenter:
-        sh = im.shape
-        xhalf = sh[1]//2
-        medim = np.median(im[:,xhalf-50:xhalf+50],axis=1)
-        medpsf = np.median(psf[:,xhalf-50:xhalf+50],axis=1)
-        import pdb; pdb.set_trace()
-
-    # Do the extraction
-    # -- Boxcar --
-    if kind=='boxcar':
-        boxflux = np.nansum(mask*im,axis=0)
-        if err is not None:
-            boxerr = np.sqrt(np.nansum(mask*err**2,axis=0))
-            dt = [('flux',float),('err',float)]
-            tab = np.zeros(len(boxflux),dtype=np.dtype(dt))
-            tab['flux'] = boxflux
-            tab['err'] = boxerr
-        else:
-            dt = [('flux',float)]
-            tab = np.zeros(len(boxflux),dtype=np.dtype(dt))
-            tab['flux'] = boxflux
-                
-    # -- Optimal extraction --
-    elif kind=='optimal':
-        out = extract_optimal(im,ytrace,imerr=err,verbose=False,
-                              off=10,backoff=50,smlen=31)
-        flux,fluxer,trace,psf = out
-        dt = [('flux',float),('err',float),('sky',float),('skyerr',float)]
-        tab = np.zeros(len(flux),dtype=np.dtype(dt))
-        tab['flux'] = flux
-        tab['err'] = fluxerr
-        tab['sky'] = sky
-        tab['skyerr'] = skyerr
-            
-    # -- PSF extraction --
-    elif kind=='psf':
-        out = extract.extract_psf(im,psf,err=err,skyfit=skyfit)
-        if skyfit:
-            flux,fluxerr,sky,skyerr = out
-            dt = [('flux',float),('err',float),('sky',float),('skyerr',float)]
-            tab = np.zeros(len(flux),dtype=np.dtype(dt))
-            tab['flux'] = flux
-            tab['err'] = fluxerr
-            tab['sky'] = sky
-            tab['skyerr'] = skyerr
-        else:
-            flux,fluxerr = out
-            dt = [('flux',float),('err',float)]
-            tab = np.zeros(len(flux),dtype=np.dtype(dt))
-            tab['flux'] = flux
-            tab['err'] = fluxerr                
-    # -- Spectro-perfectionism --
-    elif kind=='perfectionism':
-        out = extract_optimal(im,ytrace,imerr=None,verbose=False,off=10,backoff=50,smlen=31)
-        flux,fluxerr,trace,psf = out
-        dt = [('flux',float),('err',float)]
-        tab = np.zeros(len(flux),dtype=np.dtype(dt))
-        tab['flux'] = flux
-        tab['err'] = fluxerr            
-            
-    return tab
-
-    
 def extract_optimal(im,ytrace,imerr=None,verbose=False,off=10,backoff=50,smlen=31):
     """ Extract a spectrum using optimal extraction (Horne 1986)"""
     # Make fake error image
@@ -609,7 +501,7 @@ def fix_outliers(im,err=None,nsigma=5,nfilter=11,niter=3):
         return outim
         
 
-def epsfmodel(epsf,spec,xcol,yrange=[0,2048]):
+def epsfmodel(epsf,spec,xcol,yrange=[0,2048],fibers=None):
     """ Create model image using EPSF and best-fit values."""
     # spec [Ntrace], best-fit flux values
     ntrace = len(epsf)
@@ -717,8 +609,6 @@ def extract(im,err,tr,doback=False):
             continue
 
         # Only solve traces that OVERLAP
-
-        import pdb; pdb.set_trace()
         
         # Solve for the fluxes
         spec,specerr,mask,back = _extractcol(flux,fluxerr,ylo,yhi,psf,doback=doback)
@@ -734,9 +624,8 @@ def extract(im,err,tr,doback=False):
         
         # Create the Model 2D image
         model = psfmodelcol(ylo,yhi,psf,spec,back)
-
-
-        import pdb; pdb.set_trace()
+        # TODO (legacy): out/model are overwritten each column, so only the
+        #  last column is returned.  To be replaced by the linear-model extraction.
 
         
     return out,model

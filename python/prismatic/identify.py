@@ -19,6 +19,9 @@ def identify(data,linelist):
     Identify emission lines in an arc spectrum in a linelist using
     patterns in the lines.
     """
+    # Early sketch (LVM commissioning test data hard-coded below).  Kept as the
+    #  seed for the blind arc solver; see DESIGN.md section 6, item 8.
+    raise NotImplementedError('identify() is an unfinished sketch')
 
     # 109 lines
     #lines=Table.read('/Users/nidever/sdss5/lvm/commissioning/data/60010/zband_neon.csv')
@@ -95,10 +98,10 @@ def identify(data,linelist):
         obs_fratio = obslist1['fratio']
         for j in range(len(wlist)):
             print(obslist1['wratio12'],wlist[j]['wratio12'])
-	    wratio = wlist[j]['wratio']
-	    fratio = wlist[j]['fratio']	
-	    if np.abs((obs_wratio-wratio)/wratio) < 0.02:
-	        print('match ',obs_wratio,wratio)
+            wratio = wlist[j]['wratio']
+            fratio = wlist[j]['fratio'] 
+            if np.abs((obs_wratio-wratio)/wratio) < 0.02:
+                print('match ',obs_wratio,wratio)
 
 
     # could call it wavefinder or waverider

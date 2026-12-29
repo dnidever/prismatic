@@ -39,7 +39,9 @@ def quadratic_bisector(x,y):
     # quadratic regression statistical equation
     n = len(x)
     if n<3:
-        return None
+        # Too few points for a parabola: use the position of the maximum
+        #  (returning None breaks numba type inference)
+        return float(x[np.argmax(y)])
     Sxx = np.sum(x**2) - np.sum(x)**2/n
     Sxy = np.sum(x*y) - np.sum(x)*np.sum(y)/n
     Sxx2 = np.sum(x**3) - np.sum(x)*np.sum(x**2)/n
@@ -295,6 +297,9 @@ def gparscenpeak(y):
     lo = np.maximum(maxind-1,0)
     hi = np.minimum(maxind+2,n)
     cen = quadratic_bisector(x[lo:hi],y[lo:hi])
+    # Fall back to the peak pixel if the parabola fit fails or runs away
+    if not np.isfinite(cen) or cen < lo or cen > hi-1:
+        cen = float(maxind)
     return cen
 
 @njit
@@ -1320,7 +1325,7 @@ def gpars1(x,y):
         # solve for Amp and offset
         amp,off = linregression(yf,yp)
         model = yf*amp+off
-        chisqoff = np.sum((y-model)**2)
+        chisqoff = np.sum((yp-model)**2)   # yp: same pixels as the model
         # Small offset better
         if chisqoff < logchisq:
             coef[0] = amp

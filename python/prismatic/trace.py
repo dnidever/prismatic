@@ -9,6 +9,7 @@ from scipy import ndimage
 from numba import njit,jit
 from dlnpyutils import utils as dln,robust,mmm,coords
 from matplotlib.path import Path
+from astropy.table import Table
 import matplotlib.pyplot as plt
 from . import extract as xtract,gauss
 
@@ -418,9 +419,9 @@ def tracegauss(medim,tracelist):
             xp = np.arange(xlo,xhi+1)
             yp = medim[xlo:xhi+1,tr['xbvalues'][i]]
             npix = len(xp)
-            xprofiles[i,:npix] = xp
-            yprofiles[i,:npix] = yp
-            npixprofiles[i] = npix
+            xprofiles[count,:npix] = xp
+            yprofiles[count,:npix] = yp
+            npixprofiles[count] = npix
             #prof1 = {'x':np.arange(xlo,xhi+1),
             #         'y':medim[xlo:xhi+1,tr['xbvalues'][i]],'index':t}
             #profiles.append(prof1)
@@ -541,8 +542,6 @@ def hornetrace(im,x=None,y=None,ytrace=None,err=None,off=10,backoff=50,smlen=31)
             tr = tracelist[0]
         tcoef = np.polyfit(tr['xvalues'],tr['yvalues'],3)
         ytrace = np.polyval(tcoef,np.arange(nx))
-        # Get Gaussian parameters for all profiles at once
-        pars = gpars(xprofiles,profiles)
 
     ## Figure out how many pixel to use in the profile
     #maxsigma = np.max(tr['gysigma'])
@@ -730,8 +729,7 @@ def marshtrace(im,x=None,y=None,nprofile=None,kind='medfilt',wings='gaussian'):
     tot = np.sum(yprofile[:,goodrows],axis=1)
     yprofile /= tot.reshape(-1,1)   # normalizing
 
-    from dlnpyutils import plotting as pl    
-    import pdb; pdb.set_trace()
+    raise NotImplementedError('marshtrace is unfinished (legacy development code)')
     
     # Fit each rectified row
     #   with polynomial or median filter
@@ -782,9 +780,6 @@ def marshtrace(im,x=None,y=None,nprofile=None,kind='medfilt',wings='gaussian'):
                 
             else:
                 raise ValueError(str(kind)+' not supported')
-
-    from dlnpyutils import plotting as pl
-    import pdb; pdb.set_trace()
             
     # Normalize
     recmodel /= np.sum(recmodel,axis=0).reshape(1,-1)
@@ -1041,7 +1036,7 @@ class Traces():
                 foot[slc][msk] = t.index
             # No overlap, add this trace index
             else:
-                foot[slc][mk] = t.index
+                foot[slc][msk] = t.index
         olapindex = np.stack((trace1im,trace2im))
         return foot,olap,nolap,olapindex
     
@@ -1056,31 +1051,103 @@ class Traces():
         for t in self:
             t.plot(**kwargs)
         
-class Trace():
+class Trace(object):
     """
     Class for a single spectral trace.
+
+    Parameters
+    ----------
+    data : 
+       Vertex information or polynomial coefficients.
+    kind : str
+       The type of trace: vertex (default), or poly.
+
     """
     
-    def __init__(self,data=None):
-        self._data = data
+    def __init__(self,data=None,kind='vertex'):
+        # data: points or coefficients
+        # kind: vertex or poly
+        self.kind = kind
         self._polygondict = {}
         self._maskdict = {}
 
+        self._data = None
+        self._coef = None
+        # Dictionary from the trace finder (trace/tracegauss)
+        if isinstance(data,dict):
+            self.kind = 'dict'
+            self._data = data
+            self._coef = data.get('tcoef')
+        # Vertex
+        elif self.kind=='vertex':
+            if self.__isvertexdata(data):
+                # Reformat the vertex data
+                self._data = self.__reformat_vertexdata(data)
+                # Calculate the cubic spline coefficients between the vertices
+                self._coef = self.__spline_coeffs(self._data)
+            else:
+                raise ValueError('Must have vertex data for kind=vertex')
+        # Polynomial
+        elif self.kind=='poly':
+            if self.__isvertexdata(data):
+                self._data = self.__reformat_vertexdata(data)
+                self._coef = self.__polyfit_vertexdata(self._data)
+            elif isinstance(data,np.ndarray) and data.ndim==1 and data.size > 0:
+                self._coef = data
+            elif isinstance(data,list) and np.array(data).ndim==1 and dln.size(data)>0:
+                self._coef = np.atleast_1d(data).astype(float)
+            else:
+                raise ValueError('Must input either vertex data or polynomial coefficients for kind=poly')
+        else:
+            raise ValueError(str(kind)+' not supported')
+        
+        
     def __call__(self,x=None,xr=None,step=1):
-        """ Return the trace path."""
+        """
+        Return the trace path.
+
+        Parameters
+        ----------
+        x : numpy array, optional
+           The independent variable
+            kind=vertices   parametric value from 0 to 1
+            kind=poly       x values
+        xr : 2-element list, optional
+           Range of the independent variable.
+        step : float, optional
+           Steps to use in conjunction with xr.
+
+        Returns
+        -------
+        x : numpy array
+           Array of x-values.
+        y : numpy array
+           Array of y-values.
         # [N,2] x/y values
-        if self._data is None:
+
+        Examples
+        --------
+
+        x,y = trace(x)
+
+        """
+        if self._coef is None:
             raise ValueError('No trace data yet')
         if x is None and xr is None:
             x = np.arange(np.floor(self._data['xmin']),np.ceil(self._data['xmax'])+1,step)
         if x is None and xr is not None:
             x = np.arange(xr[0],xr[1])
         # Get the curve/path
-        y = np.polyval(self._data['tcoef'],x)
-        out = np.zeros((len(x),2))
-        out[:,0] = x
-        out[:,1] = y
-        return out     
+        if self.kind=='vertex':
+            raise NotImplementedError('vertex traces are not implemented yet')
+        elif self.kind in ['poly','dict']:
+            y = np.polyval(self._coef,x)
+            out = np.zeros((len(x),2))
+            out[:,0] = x
+            out[:,1] = y
+        else:
+            raise ValueError(str(self.kind)+' not supported')
+        return out
 
     def model(self,xr=None,yr=None):
         """ Return normalized 2D image model."""
@@ -1100,9 +1167,83 @@ class Trace():
         # subtract minimum y
         ycenrel = ycen - yr[0]
         yrel = y-yr[0]
-        psf = gvals(ycenrel,ysigma,yrel)
+        psf = gauss.gvals(ycenrel,ysigma,yrel)
         return psf
-            
+
+    def __isvertexdata(self,data):
+        """ Determine if data contains vertex information."""
+        result = False
+        # 2D array
+        if isinstance(data,np.ndarray) and data.ndim==2 and \
+           (data.shape[0]==2 or data.shape[1]==2) and data.dtype.kind in ['f','i','u']:
+            result = True
+        # List or tuple of x/y pairs
+        elif (isinstance(data,list) or isinstance(data,tuple)) and dln.size(data[0])==2:
+            result = True
+        # Numpy structures array with x/y values
+        elif isinstance(data,np.ndarray) and data.dtype.names is not None and \
+            'x' in data.dtype.names and 'y' in data.dtype.names:
+            result = True
+        # Table with x/y values
+        elif isinstance(data,Table) and 'x' in data.colnames and 'y' in data.colnames:
+            result = True
+        return result
+
+    def __reformat_vertexdata(self,data):
+        """ Reformat vertex data into a common format."""
+        # 2D array
+        if isinstance(data,np.ndarray) and data.ndim==2 and \
+           (data.shape[0]==2 or data.shape[1]==2) and data.dtype.kind in ['f','i','u']:
+            if data.shape[0]==2:
+                vertex = data.copy().astype(float).T
+            else:
+                vertex = data.copy().astype(float)
+        # List or tuple of x/y pairs
+        elif (isinstance(data,list) or isinstance(data,tuple)) and dln.size(data[0])==2:
+            x = [d[0] for d in data]
+            y = [d[1] for d in data]
+            vertex = np.zeros([len(x),2],float)
+            vertex[:,0] = x
+            vertex[:,1] = y
+        # Numpy structures array with x/y values
+        elif isinstance(data,np.ndarray) and data.dtype.names is not None and \
+            'x' in data.dtype.names and 'y' in data.dtype.names:
+            vertex = np.zeros([len(data),2],float)
+            vertex[:,0] = data['x']
+            vertex[:,1] = data['y']
+        # Table with x/y values
+        elif isinstance(data,Table) and 'x' in data.colnames and 'y' in data.colnames:
+            vertex = np.zeros([len(data),2],float)
+            vertex[:,0] = data['x']
+            vertex[:,1] = data['y']
+        else:
+            raise ValueError('vertex data not understood')
+        return vertex
+
+    def __polyfit_vertexdata(self,data):
+        """
+        Fit polynomial to vertex data.  Increase order until
+        the residuals are at 1% or a maximum of order=6.
+        """
+        order = 1
+        flag = False
+        count = 0
+        std = np.std(data[:,1])
+        while (flag==False):
+            coef = np.polyfit(data[:,0],data[:,1],order)
+            resid = np.polyval(coef,data[:,0])-data[:,1]
+            rms = np.sqrt(np.mean(resid**2))
+            count += 1
+            order += 1
+            if rms<0.01*std or count>6:
+                flag = True
+        return coef
+
+    def __spline_coeffs(self,data):
+        """ Calculate the cubic spline coefficients between the vertices """
+        # To be replaced by the parametric Aperture/Trace (DESIGN.md, milestone 2)
+        raise NotImplementedError('vertex traces are not implemented yet')
+    
     def __len__(self):
         if self._data is None:
             return 0
@@ -1212,7 +1353,7 @@ class Trace():
         if x is None and xr is None:
             x = np.arange(self.xmin,self.xmax)
         if x is None and xr is not None:
-            x = nplarange(xr[0],xr[1])
+            x = np.arange(xr[0],xr[1])
         return np.polyval(self.sigcoef,x)
 
     def amplitude(self,x=None,xr=None):
@@ -1220,7 +1361,7 @@ class Trace():
         if x is None and xr is None:
             x = np.arange(self.xmin,self.xmax)
         if x is None and xr is not None:
-            x = nplarange(xr[0],xr[1])
+            x = np.arange(xr[0],xr[1])
         sig = self.sigma(x)
         # Gaussian area is A = ht*wid*sqrt(2*pi)
         # ht = 1/(sigma*np.sqrt(2*np.pi)
@@ -1281,10 +1422,11 @@ class Trace():
         image needed for this trace.
         """
         pts = self.polygon(nsigma=nsigma)
-        ymin = int(np.floor(np.min(pts[:,1])))
+        # Clip at zero: a negative start would wrap around (empty slice)
+        ymin = max(int(np.floor(np.min(pts[:,1]))),0)
         ymax = int(np.ceil(np.max(pts[:,1])))
-        xmin = int(np.floor(np.min(pts[:,0])))
-        xmax = int(np.ceil(np.max(pts[:,0])))        
+        xmin = max(int(np.floor(np.min(pts[:,0]))),0)
+        xmax = int(np.ceil(np.max(pts[:,0])))
         return slice(ymin,ymax),slice(xmin,xmax)
 
     def mask(self,nsigma=2.5):
@@ -1453,7 +1595,6 @@ class Trace():
             
         # -- PSF extraction --
         elif kind=='psf':
-            import pdb; pdb.set_trace()
             out = xtract.extract_psf(im,psf,err=err,skyfit=skyfit)
             if skyfit:
                 flux,fluxerr,sky,skyerr = out
@@ -1476,7 +1617,7 @@ class Trace():
             ytrace -= yr[0]    # for subimage
             pmsk = (msk & (psf > 0.005))
             im *= pmsk
-            out = xtract.spectroperfectionism(im,ytrace,imerr=None,verbose=False)
+            raise NotImplementedError('spectroperfectionism extraction is not wired in yet (see specperfect.PSF.fit)')
             flux,fluxerr,trace,psf = out
             dt = [('flux',float),('err',float)]
             tab = np.zeros(len(flux),dtype=np.dtype(dt))
@@ -1486,7 +1627,13 @@ class Trace():
         return tab
                                       
     def copy(self):
-        return Trace(self._data.copy())
+        if self.kind=='dict':
+            new = Trace({k:(v.copy() if hasattr(v,'copy') else v) for k,v in self._data.items()})
+        else:
+            new = Trace(self._data.copy() if self._data is not None else self._coef.copy(),kind=self.kind)
+        if hasattr(self,'index'):
+            new.index = self.index
+        return new
 
     def read(self,filename):
         """ Read from a file."""
@@ -1529,6 +1676,48 @@ def backvals(backpix):
 
 def trace(im,nbin=50,minsigheight=3,minheight=None,hratio2=0.97,
           neifluxratio=0.3,mincol=0.5,verbose=False):
+    """
+    Find traces in the image.  The dispersion dimension is assumed
+    to be along the X-axis.
+
+    This runs traceim -> tracematch -> tracegauss.  Parameters are the
+    same as for traceim, plus `mincol`, the minimum number of column
+    blocks needed to keep a trace (values <= 1.0 are fractions of the
+    total number of column blocks).  Default is 0.5.
+
+    Returns
+    -------
+    tracelist : list
+       List of trace dictionaries, sorted by median Y.
+
+    Example
+    -------
+
+    tracelist = trace(im)
+
+    """
+    out = traceim(im,nbin=nbin,minsigheight=minsigheight,minheight=minheight,
+                  hratio2=hratio2,neifluxratio=neifluxratio,verbose=verbose)
+    xmed,medim,smedim,peaks,pmask,xpind,ypind,xindex = out
+    tracelist = tracematch(xmed,medim,smedim,peaks,pmask,xpind,ypind,xindex,
+                           neifluxratio=neifluxratio,verbose=verbose)
+    nxb = medim.shape[1]
+    if mincol <= 1.0:
+        mincolblocks = int(mincol*nxb)
+    else:
+        mincolblocks = int(mincol)
+    tracelist = [tr for tr in tracelist if tr['ncol']>mincolblocks]
+    if len(tracelist)==0:
+        if verbose: print('No traces left')
+        return []
+    tracelist = tracegauss(medim,tracelist)
+    for tr in tracelist:
+        tr['ymed'] = np.median(tr['yvalues'])
+    tracelist.sort(key=lambda t:t['ymed'])
+    return tracelist
+
+def _trace_legacy(im,nbin=50,minsigheight=3,minheight=None,hratio2=0.97,
+                  neifluxratio=0.3,mincol=0.5,verbose=False):
     """
     Find traces in the image.  The dispersion dimension is assumed
     to be along the X-axis.
@@ -1883,7 +2072,7 @@ def trace(im,nbin=50,minsigheight=3,minheight=None,hratio2=0.97,
     #return xprofiles,profiles
             
     # Get Gaussian parameters for all profiles at once
-    pars = gpars(xprofiles,profiles)
+    pars = gauss.gpars(xprofiles,profiles)  # NOTE: old 2-argument signature; legacy, unused
     # Stuff the Gaussian parameters into the list
     count = 0
     for tr in tracelist:
@@ -2030,7 +2219,7 @@ def trace(im,nbin=50,minsigheight=3,minheight=None,hratio2=0.97,
                 model = sm.OLS(y,x).fit()
                 
                 from dlnpyutils import plotting as pl
-                import pdb; pdb.set_trace()
+                pass  # (debug stop removed; legacy experimental code)
 
             
     # Fit empirical correction terms
@@ -2083,7 +2272,7 @@ def trace(im,nbin=50,minsigheight=3,minheight=None,hratio2=0.97,
         #pl.scatter(xp1,yp2,flx1/gfit)
         #pl.scatter(yp2,flx1/gfit,xp1)
         
-        import pdb; pdb.set_trace()
+        pass  # (debug stop removed; legacy experimental code)
 
 
         
