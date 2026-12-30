@@ -212,6 +212,30 @@ class Reduction:
                                                     overwrite=overwrite)
 
 
+def _header_gain(frames):
+    """Gain from the first frame header that has one.
+
+    Parameters
+    ----------
+    frames : list of Frame
+        The frames.
+
+    Returns
+    -------
+    float or None
+        The value of GAIN, EGAIN or CCDGAIN (e-/ADU), or None.
+    """
+    for f in frames:
+        for k in ('GAIN', 'EGAIN', 'CCDGAIN'):
+            v = f.header.get(k)
+            if v is not None:
+                try:
+                    return float(v)
+                except (TypeError, ValueError):
+                    continue
+    return None
+
+
 def _err(im, rn, gain):
     """Per-pixel error from read noise and photon noise.
 
@@ -376,7 +400,13 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
         log.add('detector', 'gain', gain, source='override')
     elif len(idx['flat']) >= 2:
         g, npix = measure_gain(ims[idx['flat'][0]], ims[idx['flat'][1]], rn=rn)
-        if g is not None:
+        hg0 = _header_gain(frames)
+        if g is not None and hg0 is not None and not (hg0/3 < g < 3*hg0):
+            # two 'flats' that are not a matched pair (e.g. different lamps
+            # or exposure levels) give a meaningless photon transfer
+            log.warn('detector', 'gain', 'flat-pair gain {:.3g} is far from the header gain {:.3g}: '
+                     'header used'.format(g, hg0))
+        elif g is not None:
             gain = g
             log.add('detector', 'gain', g, confidence=0.8,
                     evidence={'from': 'flat pair photon transfer', 'pixels': npix})
@@ -431,8 +461,12 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
         s['master_flat_err'] = ferr
         # arcs
         if s['arc']:
-            arc = combine([ims[i] for i in s['arc']], method='median' if len(s['arc']) > 2 else 'mean')
-            aerr = _err(arc, rn, gain)/np.sqrt(len(s['arc']))
+            # arcs of different lamps are not combined: the lamp whose lines
+            # match the line list is used
+            arc_ids = _pick_arc_lamp(s['arc'], ims, feats, aps, ref, rn, gain, log, tag, names)
+            s['arc_used'] = arc_ids
+            arc = combine([ims[i] for i in arc_ids], method='median' if len(arc_ids) > 2 else 'mean')
+            aerr = _err(arc, rn, gain)/np.sqrt(len(arc_ids))
             s['master_arc'] = arc
             if s['kind'] == 'slit':
                 _measure_tilts(arc, aerr, aps, log, tag)
@@ -624,6 +658,79 @@ def _measure_tilts(arc, aerr, aps, log, tag):
         except Exception as e:
             log.warn('tilt', '{:s}/ap{:d}'.format(tag, j), 'tilt not measured: {}'.format(e))
     aps.clear_cache()        # footprints change with the tilt
+
+
+def _pick_arc_lamp(arc_idx, ims, feats, aps, ref, rn, gain, log, tag, names):
+    """Choose which arcs to combine when a setup has arcs of different lamps.
+
+    Arcs are grouped by their spectra (correlation above 0.8 means the same
+    lamp).  With one group, or without a line list, all arcs are used.
+    Otherwise each group's combined arc is extracted and the aperture with
+    the most lines is solved blind against the line list; the group with a
+    reliable solution and the most matched lines wins.  Mixing lamps would
+    put lines that are not in the line list among the ones the blind solver
+    has to match.
+
+    Parameters
+    ----------
+    arc_idx : list of int
+        Indices of the setup's arc frames.
+    ims : list of numpy.ndarray
+        The detrended images.
+    feats : list of dict
+        Classification features (``'spec'`` is used).
+    aps : ApertureSet
+        The apertures.
+    ref : ReferenceIndex or None
+        Index of the line list.
+    rn, gain : float
+        Read noise (ADU) and gain (e-/ADU).
+    log : DecisionLog
+        The log.
+    tag : str
+        Setup name.
+    names : list of str
+        Frame names.
+
+    Returns
+    -------
+    list of int
+        The arc frames to combine.
+    """
+    from ..classify.frames import _corr
+    groups = []
+    for i in arc_idx:
+        for g in groups:
+            if _corr(feats[i]['spec'], feats[g[0]]['spec']) > 0.8:
+                g.append(i)
+                break
+        else:
+            groups.append([i])
+    if len(groups) == 1 or ref is None:
+        return list(arc_idx)
+    from ..wavecal import find_lines, solve_blind
+    scores = []
+    for g in groups:
+        arc = combine([ims[i] for i in g], method='median' if len(g) > 2 else 'mean')
+        aex = extract(arc, aps, err=_err(arc, rn, gain)/np.sqrt(len(g)), method='boxcar')
+        best = None
+        tabs = []
+        for sp in aex:
+            ok = np.isfinite(sp.flux)
+            tabs.append((sp, find_lines(np.where(ok, sp.flux, 0.0), err=np.where(ok, sp.err, np.inf),
+                                        x=sp.s)))
+        sp, t = max(tabs, key=lambda st: len(st[1]))
+        if len(t) >= 5:
+            best = solve_blind(t['x'], ref, flux=t['flux'], x_err=t['x_err'],
+                               domain=(0.0, float(np.nanmax(sp.s))))
+        rel = bool(best is not None and best.meta.get('reliable'))
+        nm = int(best.nmatch) if best is not None else 0
+        scores.append((rel, nm, -(best.meta.get('logp', 0.0) if best is not None else 0.0)))
+    k = max(range(len(groups)), key=lambda j: scores[j])
+    log.add('wavecal', tag, 'arc lamp: ' + ', '.join(names[i] for i in groups[k]),
+            evidence={'groups': [[names[i] for i in g] for g in groups],
+                      'reliable': [s_[0] for s_ in scores], 'nmatch': [s_[1] for s_ in scores]})
+    return groups[k]
 
 
 def _solve_all(aex, aps, ref, log, tag):

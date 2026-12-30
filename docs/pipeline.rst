@@ -99,3 +99,23 @@ Products
 
 All pixel positions are relative to the data section (the detector with the
 overscan removed). Its origin is ``R.detector['origin']``.
+
+Doppler: stars, velocities and stellar parameters
+-------------------------------------------------
+
+With ``reduce(..., doppler=True)`` (``prismatic run --doppler``), every
+wavelength-calibrated science spectrum is fitted with
+`Doppler <https://github.com/dnidever/doppler>`_
+(:func:`prismatic.analysis.fit_stars`), which needs the ``doppler`` package.
+Doppler gives the radial velocity, Teff, log g and [Fe/H]. Prismatic adds one
+decision: does the spectrum look like a star? The best stellar model is
+compared with a featureless continuum, and
+``feature_sigma = sqrt(chi2_flat - chi2_star)`` measures how strongly stellar
+lines are detected; at 10 or more (and with a finite velocity error) the
+spectrum is called a star. Sky fibers and empty fibers are not.
+
+The LSF is passed to Doppler as the Gaussian with the same FWHM as Prismatic's
+Gauss-Hermite LSF. The barycentric correction comes from the header (site,
+pointing and time; no lookup over the internet), and ``vhelio = vrel + bc``.
+Wavelengths are taken to be in air unless ``air=False`` (``--vacuum``).
+Results go to ``stars_<frame>.fits`` and ``stars.fits``.

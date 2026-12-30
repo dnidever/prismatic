@@ -419,7 +419,8 @@ class Centerline:
         The starting guess is the nearest of the points sampled every 0.5
         pixels (a KD-tree, built on the first call and cached).  Newton
         steps are limited to 2 pixels and s is kept within [0, length]
-        during the iteration.  For points off the ends, u is measured from
+        during the iteration; each point stops iterating once its step is
+        below `tol`.  For points off the ends, u is measured from
         the end point along the end normal.
         """
         x = np.asarray(x, float)
@@ -435,19 +436,25 @@ class Centerline:
         _, ind = self._tree.query(np.column_stack([px, py]))
         s = self._tree_s[ind].copy()
         L = self.length
+        # Newton iterations on the points not yet converged only (most
+        # converge in a few steps; iterating all of them until the slowest
+        # one does was the main cost of building extraction matrices)
+        act = np.arange(s.size)
         for it in range(maxiter):
-            c = self._spl(s)
-            d1 = self._d1(s)
-            d2 = self._d2(s)
-            rx, ry = px-c[:, 0], py-c[:, 1]
+            sa = s[act]
+            c = self._spl(sa)
+            d1 = self._d1(sa)
+            d2 = self._d2(sa)
+            rx, ry = px[act]-c[:, 0], py[act]-c[:, 1]
             f = rx*d1[:, 0] + ry*d1[:, 1]
             fp = -(d1[:, 0]**2 + d1[:, 1]**2) + rx*d2[:, 0] + ry*d2[:, 1]
             fp = np.where(fp < -1e-12, fp, -1.0)
             step = np.clip(-f/fp, -2.0, 2.0)
-            snew = np.clip(s+step, 0.0, L)
-            done = np.max(np.abs(snew-s)) < tol
-            s = snew
-            if done:
+            snew = np.clip(sa+step, 0.0, L)
+            moved = np.abs(snew-sa) >= tol
+            s[act] = snew
+            act = act[moved]
+            if act.size == 0:
                 break
         c = self._spl(s)
         tx, ty = self.tangent(s)

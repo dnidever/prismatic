@@ -353,13 +353,15 @@ class Aperture:
         s = s.ravel().copy()
         L = self.length
 
-        def g(sv):
+        def g(sv, idx):
             """Cross product of d(s) with the vector from C(s) to the point.
 
             Parameters
             ----------
             sv : ndarray
-               Trial trace positions, one per point.
+               Trial trace positions, one per point in `idx`.
+            idx : ndarray of int
+               Indices of the points.
 
             Returns
             -------
@@ -369,16 +371,20 @@ class Aperture:
             """
             cx, cy = self.centerline(sv)
             dx, dy = self.direction(sv)
-            return dx*(py-cy) - dy*(px-cx)
+            return dx*(py[idx]-cy) - dy*(px[idx]-cx)
 
         h = 1e-3
+        act = np.arange(s.size)
         for it in range(maxiter):
-            gv = g(s)
-            gp = (g(s+h) - g(s-h))/(2*h)
+            # iterate only the points not yet converged
+            sa = s[act]
+            gv = g(sa, act)
+            gp = (g(sa+h, act) - g(sa-h, act))/(2*h)
             gp = np.where(np.abs(gp) > 1e-12, gp, 1.0)
             step = np.clip(-gv/gp, -2.0, 2.0)
-            s = np.clip(s+step, -10.0, L+10.0)
-            if np.max(np.abs(step)) < tol:
+            s[act] = np.clip(sa+step, -10.0, L+10.0)
+            act = act[np.abs(step) >= tol]
+            if act.size == 0:
                 break
         cx, cy = self.centerline(s)
         dx, dy = self.direction(s)

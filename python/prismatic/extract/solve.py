@@ -21,6 +21,7 @@ rejected iteratively (|residual| > nsigma sigma).
 import numpy as np
 from scipy import sparse
 from scipy.linalg import cho_factor, cho_solve
+from scipy.sparse.linalg import splu
 
 __all__ = ['solve', 'aperture_groups']
 
@@ -218,14 +219,16 @@ def solve(data, ivar, components, lengths, joint=True, weighting='ivar',
 
 def _solve_tile(d, iv, rejected, components, offsets, bycomp, core_aps, ext_aps,
                 near, t0, t1, mf, wf, x, var, done, weighting, reject, nsigma,
-                niter, ridge):
+                niter, ridge, dense_max=400):
     """Solve one tile and store the results of its core unknowns.
 
     Selects the entries of the extended apertures within the tile plus its
     margin, drops every pixel that also gets entries from unknowns outside
-    the tile, solves the weighted normal equations by Cholesky with iterative
-    outlier rejection, and writes the solution and variances of the core
-    unknowns into `x`, `var` and `done`.
+    the tile, solves the weighted normal equations with iterative outlier
+    rejection (dense Cholesky for small systems, sparse LU for large ones),
+    and writes the solution and variances of the core unknowns into `x`,
+    `var` and `done`.  Variances come from the columns of the inverse normal
+    matrix for the core unknowns only.
 
     Parameters
     ----------
@@ -266,6 +269,9 @@ def _solve_tile(d, iv, rejected, components, offsets, bycomp, core_aps, ext_aps,
         Maximum number of rejection iterations.
     ridge : float
         Relative ridge term.
+    dense_max : int, optional
+        Systems with more unknowns than this are solved with a sparse LU
+        factorization instead of a dense Cholesky.  Default 400.
 
     Returns
     -------
@@ -310,6 +316,18 @@ def _solve_tile(d, iv, rejected, components, offsets, bycomp, core_aps, ext_aps,
     dd = d[urows]
     ivr = iv[urows]
     sig2 = np.where(ivr > 0, 1.0/np.where(ivr > 0, ivr, 1.0), 0.0)
+    # local indices of the core unknowns: only their variances are kept
+    if keep_cols:
+        keep = np.concatenate(keep_cols)
+        kidx = np.clip(np.searchsorted(ucols, keep), 0, ucols.size-1)
+        kfound = ucols[kidx] == keep
+    else:
+        keep = kidx = kfound = None
+    nloc = ucols.size
+    # small systems: dense Cholesky; large ones: sparse LU with a
+    # fill-reducing ordering (N is sparse: each sample overlaps only its
+    # neighbors along the trace and in the next apertures)
+    use_sparse = nloc > dense_max
     for iteration in range(niter+1):
         good = (ivr > 0) & ~rejected[urows]
         if weighting == 'uniform':
@@ -317,16 +335,25 @@ def _solve_tile(d, iv, rejected, components, offsets, bycomp, core_aps, ext_aps,
         else:
             w = np.where(good, ivr, 0.0)
         AtW = A.T.multiply(w).tocsr()
-        N = (AtW @ A).toarray()
+        Ns = (AtW @ A).tocsc()
         b = AtW @ dd
-        diag = np.diag(N).copy()
+        diag = Ns.diagonal().copy()
         empty = diag <= 0
         scale = np.mean(diag[~empty]) if np.any(~empty) else 1.0
-        N[empty, empty] = 1.0
         b[empty] = 0.0
-        N[np.diag_indices_from(N)] += ridge*scale
-        cho = cho_factor(N, lower=True, check_finite=False)
-        xt = cho_solve(cho, b, check_finite=False)
+        add = np.where(empty, 1.0, 0.0) + ridge*scale
+        if use_sparse:
+            lu = splu((Ns + sparse.diags(add)).tocsc(), permc_spec='MMD_AT_PLUS_A')
+            solve = lu.solve
+        else:
+            N = Ns.toarray()
+            N[np.diag_indices_from(N)] += add
+            cho = cho_factor(N, lower=True, check_finite=False)
+
+            def solve(rhs, cho=cho):
+                """Solve N x = rhs with the dense Cholesky factor."""
+                return cho_solve(cho, rhs, check_finite=False)
+        xt = solve(b)
         if not reject or iteration == niter:
             break
         model = A @ xt
@@ -335,18 +362,23 @@ def _solve_tile(d, iv, rejected, components, offsets, bycomp, core_aps, ext_aps,
         if not np.any(new):
             break
         rejected[urows[new]] = True
-    Ninv = cho_solve(cho, np.eye(N.shape[0]), check_finite=False)
-    if weighting == 'uniform':
-        M = (A.T.multiply(w*w*sig2).tocsr() @ A).toarray()
-        vt = np.einsum('ij,jk,ki->i', Ninv, M, Ninv)
-    else:
-        vt = np.diag(Ninv).copy()
+    vt = np.full(nloc, np.inf)
+    if keep is not None and np.any(kfound):
+        # columns of N^-1 for the core unknowns only (not the full inverse)
+        kc = np.unique(kidx[kfound])
+        E = np.zeros((nloc, kc.size))
+        E[kc, np.arange(kc.size)] = 1.0
+        X = solve(E)
+        if X.ndim == 1:
+            X = X[:, None]
+        if weighting == 'uniform':
+            M = A.T.multiply(w*w*sig2).tocsr() @ A
+            vk = np.sum(X*(M @ X), axis=0)
+        else:
+            vk = X[kc, np.arange(kc.size)]
+        vt[kc] = vk
     vt[empty] = np.inf
-    if keep_cols:
-        keep = np.concatenate(keep_cols)
-        idx = np.searchsorted(ucols, keep)
-        idx = np.clip(idx, 0, ucols.size-1)
-        found = ucols[idx] == keep
-        x[keep[found]] = xt[idx[found]]
-        var[keep[found]] = vt[idx[found]]
-        done[keep[found]] = True
+    if keep is not None:
+        x[keep[kfound]] = xt[kidx[kfound]]
+        var[keep[kfound]] = vt[kidx[kfound]]
+        done[keep[kfound]] = True

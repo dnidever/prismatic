@@ -13,5 +13,6 @@ API reference
    extract.linear
    wavecal
    calib
+   analysis
    simulate
    cli

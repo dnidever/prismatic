@@ -6,6 +6,7 @@ IMAGETYP/OBSTYPE/..., DATE-OBS/MJD-OBS) and leaves the rest as None.
 """
 
 import os
+import re
 import glob
 import numpy as np
 from astropy.io import fits
@@ -25,6 +26,52 @@ _TYPE_WORDS = [
     ('science', ('OBJECT', 'SCIENCE', 'OBJ', 'TARGET', 'SKY')),
     ('standard', ('STD', 'STANDARD', 'FLUX')),
 ]
+
+
+# lamp names written as element symbols, each capitalized or in capitals:
+# ThAr, THAr, NeHgArXe, HgAr, HeNeAr, CuAr, THNEAR (but not 'Hearth')
+_SYMS = ('He', 'Ne', 'Ar', 'Hg', 'Xe', 'Kr', 'Th', 'Cu', 'Fe', 'Cd', 'Zn')
+_LAMP_RE = re.compile(r'(?<![A-Za-z])(?:' + '|'.join(_SYMS + tuple(x.upper() for x in _SYMS))
+                      + r'){2,}(?![A-Za-z])')
+
+
+def object_type(value):
+    """Frame type suggested by an OBJECT string that names a lamp or flat.
+
+    Some instruments (e.g. Magellan/M2FS) mark every exposure as 'Object'
+    and give the calibration only in OBJECT ('SMASH Field ThAr',
+    '... Quartz').  This reads such names, as whole words (OBJECT is
+    usually a target name, and 'Arcturus' is no arc): calibration words
+    (flat, quartz, twilight, bias, dark, arc, comp, lamp, ...) and lamp
+    names written as element symbols (ThAr, NeHgArXe, HgAr, HeNeAr, CuAr,
+    ...).
+
+    Parameters
+    ----------
+    value : object
+        The OBJECT header value.
+
+    Returns
+    -------
+    str or None
+        ``'flat'``, ``'arc'``, ``'bias'`` or ``'dark'``, or None if the
+        string names no calibration.
+    """
+    if value is None:
+        return None
+    # whole words only: OBJECT is usually a target name ('Arcturus' is no arc)
+    words = set(re.findall(r'[a-z]+', str(value).lower()))
+    if words & {'flat', 'flats', 'quartz', 'domeflat', 'skyflat', 'twilight', 'twiflat', 'fiberflat'}:
+        return 'flat'
+    if words & {'bias', 'zero'}:
+        return 'bias'
+    if words & {'dark', 'darks'}:
+        return 'dark'
+    if words & {'arc', 'arcs', 'comp', 'comparison', 'thar', 'cuar', 'henear', 'wave', 'lamp'}:
+        return 'arc'
+    if _LAMP_RE.search(str(value)):
+        return 'arc'
+    return None
 
 
 def header_type(value):
@@ -90,7 +137,9 @@ class Frame:
     header_type_raw : object or None
         The raw value of the first type keyword found.
     header_type : str or None
-        Type suggested by the header (a hint), from :func:`header_type`.
+        Type suggested by the header (a hint), from :func:`header_type`;
+        when the type keyword is missing or generic ('Object'), a
+        calibration named in OBJECT (:func:`object_type`) is used.
     date : str or None
         Observation date from the first date keyword found.
     object : str or None
@@ -140,6 +189,11 @@ class Frame:
         raw = next((h[k] for k in TYPE_KEYS if k in h), None)
         self.header_type_raw = raw
         self.header_type = header_type(raw)
+        # a generic 'Object' type with a calibration named in OBJECT
+        if self.header_type in (None, 'science') and 'OBJECT' in h:
+            ot = object_type(h['OBJECT'])
+            if ot is not None:
+                self.header_type = ot
         self.date = next((str(h[k]) for k in DATE_KEYS if k in h), None)
         self.object = str(h['OBJECT']) if 'OBJECT' in h else None
         self.readnoise = None

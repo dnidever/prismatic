@@ -168,10 +168,13 @@ def _overscan_width(others, axis, side, k, sig, thresh=15.0):
     Returns
     -------
     int or None
-        The width of the outer run of columns whose hit rate stays far below
-        (under about 10% of) the detector's, 0 if the strip is all
-        detector, or None if there are too few frames or cosmic rays to
-        tell.
+        The width of the overscan part of the strip: the outer run with no
+        hits (if detector pixels would show such a run with probability below
+        1e-3), or, if longer, the outer part with a few hits found as the
+        change point of a two-rate Poisson model (kept only if its rate is
+        under 10% of the detector's and so few hits would have probability
+        below 1e-3/k for detector pixels).  0 if the strip is all detector,
+        or None if there are too few frames or cosmic rays to tell.
     """
     st = np.array([np.asarray(o, float) for o in others])
     if st.shape[0] < 3:
@@ -194,22 +197,37 @@ def _overscan_width(others, axis, side, k, sig, thresh=15.0):
     need = 6.9
     if per_col*k < need:
         return None
-    # Overscan collects far fewer hits than the detector, but not always
-    # none: parallel overscan rows pick up charge trails and hits in the
-    # serial register.  The strip is the outer run of w columns whose hit
-    # count stays within what 10% of the detector rate allows (with a
-    # Poisson margin); unlit detector collects hits at the full rate.
-    cum = np.cumsum(c)
-    w = np.arange(1, k + 1)
-    low = 0.1*per_col*w
-    allowed = low + 3.0*np.sqrt(low) + 1.0
-    ok = cum <= allowed
-    if not ok[0]:
-        return 0
-    j0 = int(np.argmin(ok)) if not ok.all() else k
-    if per_col*j0 < need:
-        return 0
-    return j0
+    # (1) The classic case: an outer run of columns with no hits at all,
+    # ending at the first hit.  The run is not chosen, so no correction for
+    # trials is needed: a clean run of w columns would happen on the
+    # detector with probability exp(-per_col*w).
+    from scipy.stats import poisson
+    cum = np.concatenate([[0], np.cumsum(c)])
+    first = int(np.argmax(c > 0)) if np.any(c > 0) else k
+    clean = first if per_col*first >= need else 0
+    # (2) Overscan is not always free of hits: parallel overscan rows pick up
+    # charge trails and hits in the serial register.  The boundary is then
+    # the change point that best splits the strip into an outer part with a
+    # low hit rate and an inner part at the detector rate (Poisson
+    # likelihood).  The outer part must collect hits at under 10% of the
+    # detector rate, and so few hits must be unlikely for detector pixels
+    # even after trying k boundaries (an unlit detector edge also sees fewer
+    # hits, by chance or because less light scatters there).
+    tot = cum[-1]
+    R = per_col
+    best_w, best_ll = 0, -np.inf
+    for w in range(0, k + 1):
+        n_in, n_out = cum[w], tot - cum[w]
+        ll = n_out*np.log(R) - R*(k - w)
+        if w > 0:
+            ro = max(n_in/w, 1e-3*R)
+            ll += n_in*np.log(ro) - ro*w
+        if ll > best_ll:
+            best_w, best_ll = w, ll
+    j0 = best_w
+    sparse = j0 if (j0 > 0 and cum[j0] <= 0.1*R*j0
+                    and poisson.cdf(cum[j0], R*j0) < 1e-3/k) else 0
+    return max(clean, sparse)
 
 
 def subtract_overscan(image, sections, smooth=15):

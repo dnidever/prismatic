@@ -9,11 +9,14 @@ Features of each frame, after overscan subtraction:
 - **crs**: cosmic rays per million pixels. They grow with exposure time, so
   they tell a dark from a bias when there is no exposure time.
 - **lineness**: fraction of the light along the dispersion that is in
-  narrow features. Arcs are near 1, flats near 0, science in between (sky
-  lines on a continuum).
+  narrow features, measured in bands of 32 rows (lines curve across a large
+  detector) and taken as the median over the bands. Arcs are near 1, flats
+  near 0, science in between (sky lines on a continuum).
 - **floor**: the 20th percentile of the spectrum along the dispersion,
-  relative to its peak. Arcs are dark between their lines; science frames
-  have sky and object continuum.
+  relative to its peak (median over the bands). Arcs are dark between
+  their lines; science frames have sky and object continuum.  A dense
+  line forest at low resolution (ThAr) also has a floor, but its lines are
+  as bright as a flat, while sky lines are faint.
 - **brightness**: the 99th percentile level. Flats are the brightest smooth
   frames of a set.
 - **dominance**: share of the light in the brightest aperture. A standard
@@ -79,9 +82,10 @@ def frame_features(im, rn, axis=None, gain=1.0):
     # light is smooth in flats and continuum frames
     lin = {}
     for ax in ('x', 'y'):
-        lin[ax], cross_ax, spec_ax = _lineness(clean if ax == 'x' else clean.T, base)
+        band_ax, cross_ax, spec_ax, floor_ax, lin[ax] = _lineness(clean if ax == 'x' else clean.T,
+                                                                   base)
         if ax == (axis or 'x'):
-            cross, spec = cross_ax, spec_ax
+            cross, spec, floor, band = cross_ax, spec_ax, floor_ax, band_ax
     f['lineness_x'], f['lineness_y'] = lin['x'], lin['y']
     if axis is None:
         ax, conf = dispersion_axis(clean)
@@ -90,10 +94,11 @@ def frame_features(im, rn, axis=None, gain=1.0):
     f['axis'] = axis
     f['cross'] = cross
     f['spec'] = spec
-    f['lineness'] = lin[axis]
+    # the type rules use the band lineness along the dispersion; the axis
+    # vote uses the whole-frame values in 'lineness_x' and 'lineness_y'
+    f['lineness'] = band
     # continuum floor: arcs are dark between their lines, science is not
-    p99s = np.percentile(spec, 99)
-    f['floor'] = float(np.percentile(spec, 20)/p99s) if p99s > 0 else 0.0
+    f['floor'] = floor
     crow = cross - np.median(cross[cross < np.percentile(cross, 30)]) if cross.size > 3 else cross
     # dominance: share of the cross-dispersion light in the brightest region
     c = np.clip(crow, 0, None)
@@ -112,13 +117,17 @@ def frame_features(im, rn, axis=None, gain=1.0):
     return f
 
 
-def _lineness(work, base):
+def _lineness(work, base, band=32):
     """Measure the lineness of an image with the dispersion along axis 1.
 
-    The spectrum is the mean of the lit rows (above 30% of the peak of the
-    cross profile) minus `base`; lineness is the positive part of the
-    spectrum minus its 31-pixel running median, divided by the positive
-    part of the spectrum.
+    The lit rows (above 30% of the peak of the cross profile) are split into
+    bands of `band` rows.  In each band, the spectrum is the mean of its lit
+    rows minus `base`, and lineness is the positive part of the spectrum
+    minus its 31-pixel running median, divided by the positive part of the
+    spectrum.  The result is the median over the bands.  Narrow bands keep
+    arc lines sharp: lines curve and tilt across a large detector, and the
+    mean over every lit row smears them (on Magellan/M2FS a ThAr arc gave
+    0.05 over all rows and 0.37 in bands).
 
     Parameters
     ----------
@@ -126,15 +135,26 @@ def _lineness(work, base):
         2D image with the dispersion along axis 1.
     base : float
         Background level.
+    band : int, optional
+        Rows per band.  Default 32.
 
     Returns
     -------
     lineness : float
-        Fraction of the light in narrow features (0 if there is none).
+        Fraction of the light in narrow features (0 if there is none),
+        median over the bands.
     cross : numpy.ndarray
         Cross-dispersion profile (mean along axis 1).
     spec : numpy.ndarray
-        Spectrum of the lit rows.
+        Spectrum of all lit rows (for comparing frames with each other).
+    floor : float
+        Median over the bands of the 20th percentile of the band spectrum
+        relative to its 99th percentile.
+    whole : float
+        Lineness of the spectrum of all lit rows together.  This is the
+        value used to vote for the dispersion axis: arc lines are smooth
+        along the slit within one band, but the mean over the whole frame
+        shows that arcs are smooth along neither axis.
     """
     cross = np.mean(work, axis=1)
     crow = cross - np.median(cross[cross < np.percentile(cross, 30)]) if cross.size > 3 else cross
@@ -142,11 +162,28 @@ def _lineness(work, base):
     if lit_rows.sum() < 1:
         lit_rows = crow >= np.percentile(crow, 90)
     spec = np.mean(work[lit_rows], axis=0) - base
-    smooth = median_filter(spec, 31, mode='nearest')
-    q = spec - smooth
-    pos = np.sum(np.clip(q, 0, None))
-    tot = np.sum(np.clip(spec, 0, None))
-    return (float(pos/tot) if tot > 0 else 0.0), cross, spec
+
+    def measure(sp):
+        """Lineness and floor of one spectrum."""
+        smooth = median_filter(sp, 31, mode='nearest')
+        pos = np.sum(np.clip(sp - smooth, 0, None))
+        tot = np.sum(np.clip(sp, 0, None))
+        p99 = np.percentile(sp, 99)
+        return (float(pos/tot) if tot > 0 else 0.0,
+                float(np.percentile(sp, 20)/p99) if p99 > 0 else 0.0)
+
+    vals = []
+    rows_all = np.nonzero(lit_rows)[0]
+    for y0 in range(0, work.shape[0], band):
+        rows = rows_all[(rows_all >= y0) & (rows_all < y0 + band)]
+        if rows.size >= min(4, rows_all.size):
+            vals.append(measure(np.mean(work[rows], axis=0) - base))
+    if not vals:
+        vals = [measure(spec)]
+    lineness = float(np.median([v[0] for v in vals]))
+    floor = float(np.median([v[1] for v in vals]))
+    whole = measure(spec)[0]
+    return lineness, cross, spec, floor, whole
 
 
 def _groups(items, linked):
@@ -332,6 +369,13 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
             if L > 0.6 and fl < 0.03 or (L > 0.35 and fl < 0.01):
                 types[i] = 'arc'
                 conf[i] = float(min(0.95, 0.6 + (L - 0.35) + 5*(0.03 - fl)))
+            elif L > 0.3 and f['p99'] > 0.1*bmax and f['dominance'] < 0.5:
+                # a dense line forest (ThAr at low resolution): the lines
+                # blend into a floor, but they are as bright as a flat,
+                # while sky lines in a science frame are faint
+                types[i] = 'arc'
+                conf[i] = float(min(0.85, 0.5 + (L - 0.3) + 0.3*min(f['p99']/bmax, 1.0)))
+                ev['note'] = 'bright line forest ({:.0%} of the flat level)'.format(f['p99']/bmax)
             elif L < 0.15 and f['p99'] > 0.25*bmax and f['dominance'] < 0.5:
                 types[i] = 'flat'
                 conf[i] = min(0.95, 0.5 + 0.45*(0.15 - L)/0.15)

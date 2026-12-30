@@ -259,3 +259,43 @@ def test_fit_stars_feature_test(monkeypatch):
     assert list(t['status']) == ['star', 'no stellar features', 'low S/N', 'no wavelengths']
     assert t['is_star'][0] and not t['is_star'][1]
     assert np.isnan(t['vhelio'][0])           # no header, no barycentric correction
+
+
+# --- classification fixes found on the M2FS data -------------------------------
+
+def test_object_names_lamps_and_flats():
+    """OBJECT strings that name a lamp or flat give a header hint; target names do not."""
+    from prismatic.io.frames import object_type
+    assert object_type('SMASH Field THAr') == 'arc'
+    assert object_type('SMASH Field NeHgArXe') == 'arc'
+    assert object_type('HD176047 ThArNe') == 'arc'
+    assert object_type('SMASH Field Quartz') == 'flat'
+    assert object_type('1x2 Bias (daytime)') == 'bias'
+    for target in ('SMASH Field', 'Arcturus', 'Hearth', 'Neptune', 'Omega Cen EP9'):
+        assert object_type(target) is None
+
+
+def test_curved_arc_lines_are_arcs():
+    """Arc lines that curve across a tall detector are still seen as lines."""
+    from prismatic.classify import classify_frames
+    from prismatic.classify.frames import _lineness
+    rng = np.random.default_rng(2)
+    ny, nx = 600, 800
+    y, x = np.mgrid[0:ny, 0:nx].astype(float)
+    centers = np.arange(10, ny - 10, 8.0)
+    fib = sum(np.exp(-0.5*((y - c)/1.3)**2) for c in centers)
+    # lines curve by 15 pixels between the middle and the ends of the slit
+    shift = 15.0*((y - ny/2)/(ny/2))**2
+    lines = sum(3000*np.exp(-0.5*((x - xl - shift)/1.4)**2) for xl in np.arange(30, nx - 30, 23.0))
+    arc = rng.poisson(fib*(lines + 300) + 20).astype(float)
+    flat = rng.poisson(fib*6000*(1 + 0.2*np.sin(x/150)) + 20).astype(float)
+    sci = rng.poisson(fib*(40 + 0*x) + 20).astype(float)
+    whole = np.mean(arc[fib.mean(axis=1) > 0.3], axis=0)
+    from scipy.ndimage import median_filter
+    q = whole - median_filter(whole, 31)
+    L_whole = np.clip(q, 0, None).sum()/whole.sum()
+    L_band = _lineness(arc, 20.0)[0]
+    assert L_band > L_whole + 0.15
+    types, conf, feats, axis = classify_frames([flat, arc, sci], exptimes=[20.0, 10.0, 600.0],
+                                               names=['f', 'a', 's'], rn=3.0)
+    assert types == ['flat', 'arc', 'science']
