@@ -8,7 +8,9 @@
 
 The steps, each recorded in the decision log:
 
-1. Read every frame.  Find the overscan from the pixels and subtract it.
+1. Read every frame.  Exposures written as one file per amplifier are
+   assembled (:func:`prismatic.io.assemble_frames`).  Find the overscan
+   from the pixels and subtract it.
 2. Classify the frames (bias, dark, flat, arc, science, standard) from
    pixel features.  The headers are only a cross-check.
 3. Detector basics: master bias, read noise from bias pairs, dark rate,
@@ -25,13 +27,16 @@ The steps, each recorded in the decision log:
 6. Extract the science and standard frames.  Fibers use the joint
    extraction.  Slits use an object found in each slit, extracted
    optimally with the sky fitted inside the slit.
+7. Optionally (``doppler=True``), fit every wavelength-calibrated science
+   spectrum with Doppler: is it a star, and its radial velocity, Teff,
+   log g and [Fe/H].
 """
 
 import os
 import json
 import numpy as np
 
-from ..io import read_frames, Frame
+from ..io import read_frames, Frame, assemble_frames
 from ..detector import (find_overscan, subtract_overscan, read_noise, measure_gain,
                         combine)
 from ..classify import classify_frames, group_setups
@@ -72,6 +77,11 @@ class Reduction:
     calibrated : dict
         Frame name -> list of Spectrum (fibers: throughput corrected and
         sky subtracted; ``sky`` holds the subtracted sky).
+    stars : dict
+        Frame name -> astropy Table from the Doppler step
+        (:func:`prismatic.analysis.fit_stars`): star or not, radial
+        velocity, Teff, log g and [Fe/H] for every spectrum.  Empty unless
+        ``reduce(..., doppler=True)``.
     """
 
     def __init__(self):
@@ -84,6 +94,7 @@ class Reduction:
         self.setups = []
         self.spectra = {}
         self.calibrated = {}
+        self.stars = {}
 
     def frame_table(self):
         """Make a table of the frames.
@@ -136,6 +147,11 @@ class Reduction:
                 out.append('           LSF: {:s}, median FWHM {:.2f} samples from {:d} lines'.format(
                     'Gauss-Hermite order {:d}'.format(lsf.horder) if lsf.horder else 'Gaussian',
                     lsf.meta.get('fwhm_median', np.nan), lsf.meta.get('nlines', 0)))
+        if self.stars:
+            nst = sum(int(np.sum(t['is_star'])) for t in self.stars.values())
+            nsp = sum(len(t) for t in self.stars.values())
+            out.append('  doppler: {:d} of {:d} spectra are stars ({:d} frames)'.format(
+                nst, nsp, len(self.stars)))
         warns = [e for e in self.log if e['decision'] == 'warning']
         if warns:
             out.append('  warnings: {:d}'.format(len(warns)))
@@ -148,8 +164,10 @@ class Reduction:
 
         Files written to `outdir`: ``decisions.json``, ``frames.ecsv``,
         ``apertures_setup<k>.fits`` and ``lsf_setup<k>.fits`` per setup,
-        ``skysub_<frame>.fits`` for each calibrated (fiber) frame and
-        ``spec_<frame>.fits`` for each extracted frame.
+        ``skysub_<frame>.fits`` for each calibrated (fiber) frame,
+        ``spec_<frame>.fits`` for each extracted frame, and
+        ``stars_<frame>.fits`` (the Doppler results) plus ``stars.fits``
+        (all frames) when the Doppler step was run.
 
         Parameters
         ----------
@@ -185,6 +203,13 @@ class Reduction:
         for name, ex in self.spectra.items():
             base = _frame_base(name)
             ex.write(os.path.join(outdir, 'spec_' + base + '.fits'), overwrite=overwrite)
+        if self.stars:
+            from astropy.table import vstack
+            for name, tb in self.stars.items():
+                tb.write(os.path.join(outdir, 'stars_' + _frame_base(name) + '.fits'),
+                         overwrite=overwrite)
+            vstack(list(self.stars.values())).write(os.path.join(outdir, 'stars.fits'),
+                                                    overwrite=overwrite)
 
 
 def _err(im, rn, gain):
@@ -208,7 +233,7 @@ def _err(im, rn, gain):
 
 
 def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=True,
-           max_overscan_frames=12, verbose=False):
+           max_overscan_frames=12, doppler=False, air=True, nproc=1, verbose=False):
     """Reduce a directory (or list) of raw frames with no configuration.
 
     Parameters
@@ -232,6 +257,16 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
         Number of frames, longest exposures first (brightest first if no
         frame has an exposure time), used with the brightest frame to find
         the overscan.  Default 12.
+    doppler : bool, optional
+        Run the Doppler step on the wavelength-calibrated science spectra
+        (:func:`prismatic.analysis.fit_stars`): decide which spectra are
+        stars and measure radial velocity, Teff, log g and [Fe/H].  Needs
+        the ``doppler`` package.  Default False.
+    air : bool, optional
+        The line list wavelengths are in air (used by the Doppler step).
+        Default True.
+    nproc : int, optional
+        Processes for the Doppler step.  Default 1.
     verbose : bool, optional
         Print the summary at the end.  Default False.
 
@@ -257,6 +292,8 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
     frames = read_frames(source)
     if not frames:
         raise ValueError('no FITS images found in {}'.format(source))
+    # exposures written as one file per amplifier are put together first
+    frames, amp_layout = assemble_frames(frames, log=log)
     R.frames = frames
     names = [f.name for f in frames]
     log.add('ingest', 'frames', len(frames), evidence={'names': names})
@@ -281,6 +318,11 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
         ims.append(subtract_overscan(f.data, sec) if f.shape == bright.shape else f.data.copy())
         f.release()
     rn0 = sec['noise'] if sec['noise'] else None
+    if rn0 is None:
+        # assembled exposures: their overscans were removed per amplifier
+        rn_frames = [f.readnoise for f in frames if getattr(f, 'readnoise', None)]
+        if rn_frames:
+            rn0 = float(np.median(rn_frames))
 
     # --- 2. classification ---------------------------------------------------
     ftypes = {k: v for k, v in overrides.items() if k in names}
@@ -437,11 +479,55 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
             except Exception as e:      # keep going: one bad frame must not stop the night
                 log.warn('extract', names[i], 'extraction failed: {}'.format(e))
         R.setups.append(s)
+    # --- 7. Doppler: stars, velocities and stellar parameters -------------------
+    if doppler:
+        _run_doppler(R, air=air, nproc=nproc)
     if outdir is not None:
         R.write(outdir)
     if verbose:
         print(R.summary())
     return R
+
+
+def _run_doppler(R, air=True, nproc=1):
+    """Run the Doppler step on every wavelength-calibrated science frame.
+
+    Fiber frames use the sky-subtracted spectra (:attr:`Reduction.calibrated`),
+    slit frames the extracted object spectra.  Results go to
+    :attr:`Reduction.stars`.
+
+    Parameters
+    ----------
+    R : Reduction
+        The reduction so far.
+    air : bool, optional
+        The wavelengths are in air.  Default True.
+    nproc : int, optional
+        Number of processes.  Default 1.
+    """
+    from ..analysis import fit_stars, doppler_available
+    log = R.log
+    if not doppler_available():
+        log.warn('doppler', 'all', 'doppler package not installed: step skipped')
+        return
+    byname = {f.name: f for f in R.frames}
+    for k, s in enumerate(R.setups):
+        lsf = s.get('lsf')
+        for i in s.get('science', []):
+            name = R.frames[i].name
+            sps = R.calibrated.get(name)
+            if sps is None and name in R.spectra:
+                sps = R.spectra[name].spectra
+            if not sps:
+                continue
+            if all(sp.wave is None for sp in sps):
+                log.warn('doppler', name, 'no wavelengths: not fitted')
+                continue
+            try:
+                R.stars[name] = fit_stars(sps, lsf=lsf, header=byname[name].header, frame=name,
+                                          air=air, nproc=nproc, log=log)
+            except Exception as e:     # one frame must not stop the night
+                log.warn('doppler', name, 'Doppler step failed: {}'.format(e))
 
 
 def _dark_model(rate, rn, exptimes, size=15, nsig=5.0):

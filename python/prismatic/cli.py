@@ -336,6 +336,13 @@ def build_parser():
     r.add_argument('--no-wavelength', action='store_true', help='skip the wavelength solution')
     r.add_argument('-f', '--force', action='store_true',
                    help='write into OUTDIR even if it already holds products')
+    r.add_argument('--doppler', action='store_true',
+                   help='fit the science spectra with Doppler: star or not, radial velocity, '
+                        'Teff, log g, [Fe/H] (needs the doppler package); writes stars.fits')
+    r.add_argument('--vacuum', action='store_true',
+                   help='the line list is in vacuum wavelengths (default: air)')
+    r.add_argument('-j', '--nproc', type=int, default=1, metavar='N',
+                   help='processes for the Doppler step (default: %(default)s)')
     _add_override_options(r)
     _add_output_options(r)
 
@@ -401,8 +408,9 @@ def cmd_run(a):
     """Run ``prismatic run``: reduce a directory of raw frames.
 
     Calls :func:`~prismatic.reduce` with the line list (unless
-    ``--no-wavelength``) and the overrides, then prints the summary and
-    the number of warnings unless ``--quiet``.
+    ``--no-wavelength``), the overrides and, with ``--doppler``, the
+    Doppler step, then prints the summary and the number of warnings
+    unless ``--quiet``.
 
     Parameters
     ----------
@@ -417,8 +425,9 @@ def cmd_run(a):
     Raises
     ------
     CLIError
-        If the raw directory or line list is missing, or the output
-        directory already holds a reduction and ``--force`` was not given.
+        If the raw directory or line list is missing, the output directory
+        already holds a reduction and ``--force`` was not given, or
+        ``--doppler`` is given without the doppler package.
     """
     from .pipeline import reduce
     _check_exists(a.raw)
@@ -428,9 +437,14 @@ def cmd_run(a):
         raise CLIError('{} already holds a reduction; use --force to overwrite'.format(a.outdir))
     if a.linelist is None and not a.no_wavelength and not a.quiet:
         print('note: no line list given (-l), so wavelengths will not be solved', file=sys.stderr)
+    if a.doppler:
+        from .analysis import doppler_available
+        if not doppler_available():
+            raise CLIError('--doppler needs the doppler package (pip install thedoppler)')
     R = reduce(a.raw, linelist=None if a.no_wavelength else a.linelist,
                overrides=_overrides(a), outdir=a.outdir,
-               solve_wavelength=not a.no_wavelength, verbose=a.verbose)
+               solve_wavelength=not a.no_wavelength, doppler=a.doppler, air=not a.vacuum,
+               nproc=a.nproc, verbose=a.verbose)
     if not a.quiet:
         print(R.summary())
         nwarn = sum(1 for e in R.log if e['decision'] == 'warning')
@@ -465,7 +479,7 @@ def cmd_classify(a):
     """
     import json
     import numpy as np
-    from .io import read_frames
+    from .io import read_frames, assemble_frames
     from .detector import find_overscan, subtract_overscan
     from .classify import classify_frames
     from .pipeline import DecisionLog
@@ -473,15 +487,17 @@ def cmd_classify(a):
     fr = read_frames(a.raw)
     if not fr:
         raise CLIError('no FITS images in {}'.format(a.raw))
+    log = DecisionLog()
+    fr, _ = assemble_frames(fr, log=log)
     p99 = [np.percentile(f.data[::4, ::4], 99) for f in fr]
     bright = fr[int(np.argmax(p99))]
     same = [f for f in fr if f.shape == bright.shape]
     sec = find_overscan(bright.data, others=[f.data for f in same][:30])
     ims = [subtract_overscan(f.data, sec) if f.shape == bright.shape else f.data for f in fr]
-    log = DecisionLog()
+    rn = sec['noise'] or next((f.readnoise for f in fr if getattr(f, 'readnoise', None)), None)
     types, conf, feats, axis = classify_frames(
         ims, exptimes=[f.exptime for f in fr], header_types=[f.header_type for f in fr],
-        names=[f.name for f in fr], rn=sec['noise'], log=log, overrides=_overrides(a))
+        names=[f.name for f in fr], rn=rn, log=log, overrides=_overrides(a))
     warns = [e for e in log if e['decision'] == 'warning']
     if a.json:
         print(json.dumps({'dispersion_axis': axis,

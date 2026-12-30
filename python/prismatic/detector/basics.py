@@ -146,7 +146,8 @@ def _overscan_width(others, axis, side, k, sig, thresh=15.0):
     Cosmic rays are found in each frame with :func:`cosmic_ray_mask`, so
     lit structure (traces, lines) does not count.  Unlit detector pixels
     collect them at the rate of the lit area next to the strip; overscan
-    pixels never do.
+    pixels collect few or none (parallel overscan can catch charge trails
+    and hits in the serial register).
 
     Parameters
     ----------
@@ -167,9 +168,10 @@ def _overscan_width(others, axis, side, k, sig, thresh=15.0):
     Returns
     -------
     int or None
-        The width of the outer run of columns with no hits, 0 if the strip
-        is all detector, or None if there are too few frames or cosmic rays
-        to tell.
+        The width of the outer run of columns whose hit rate stays far below
+        (under about 10% of) the detector's, 0 if the strip is all
+        detector, or None if there are too few frames or cosmic rays to
+        tell.
     """
     st = np.array([np.asarray(o, float) for o in others])
     if st.shape[0] < 3:
@@ -192,8 +194,19 @@ def _overscan_width(others, axis, side, k, sig, thresh=15.0):
     need = 6.9
     if per_col*k < need:
         return None
+    # Overscan collects far fewer hits than the detector, but not always
+    # none: parallel overscan rows pick up charge trails and hits in the
+    # serial register.  The strip is the outer run of w columns whose hit
+    # count stays within what 10% of the detector rate allows (with a
+    # Poisson margin); unlit detector collects hits at the full rate.
     cum = np.cumsum(c)
-    j0 = int(np.searchsorted(cum, 0.5))     # first column with a hit
+    w = np.arange(1, k + 1)
+    low = 0.1*per_col*w
+    allowed = low + 3.0*np.sqrt(low) + 1.0
+    ok = cum <= allowed
+    if not ok[0]:
+        return 0
+    j0 = int(np.argmin(ok)) if not ok.all() else k
     if per_col*j0 < need:
         return 0
     return j0

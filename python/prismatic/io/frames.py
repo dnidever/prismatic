@@ -95,6 +95,9 @@ class Frame:
         Observation date from the first date keyword found.
     object : str or None
         The OBJECT keyword.
+    readnoise : float or None
+        Read noise in ADU when it is known before the reduction starts
+        (set for assembled multi-amplifier exposures); None otherwise.
 
     Raises
     ------
@@ -139,6 +142,7 @@ class Frame:
         self.header_type = header_type(raw)
         self.date = next((str(h[k]) for k in DATE_KEYS if k in h), None)
         self.object = str(h['OBJECT']) if 'OBJECT' in h else None
+        self.readnoise = None
 
     @property
     def data(self):
@@ -189,11 +193,46 @@ def _isnum(v):
         return False
 
 
+def _dedupe(paths):
+    """Drop compressed copies of files that are also present uncompressed.
+
+    Archives and observers often keep ``obj1.fits`` next to ``obj1.fits.fz``
+    (or ``.gz``); both would otherwise be read as separate exposures.
+
+    Parameters
+    ----------
+    paths : list of str
+        File paths.
+
+    Returns
+    -------
+    list of str
+        The paths with one file per stem, preferring the uncompressed one,
+        in the original order.
+    """
+    def key(p):
+        """Directory plus file name without a compression suffix."""
+        b = p
+        for ext in ('.gz', '.fz', '.bz2'):
+            if b.lower().endswith(ext):
+                return b[:-len(ext)], 1
+        return b, 0
+    best = {}
+    for p in paths:
+        k, rank = key(p)
+        if k not in best or rank < best[k][1]:
+            best[k] = (p, rank)
+    keep = {v[0] for v in best.values()}
+    return [p for p in paths if p in keep]
+
+
 def read_frames(source, pattern=('*.fits', '*.fit', '*.fts', '*.fits.gz', '*.fits.fz')):
     """Read frames from a directory, a glob pattern, or a list of paths.
 
-    Files that are not readable FITS images are skipped.  Frames are sorted
-    by observation date (then name) when all have one, otherwise by name.
+    Files that are not readable FITS images are skipped, and a compressed
+    copy of a file that is also present uncompressed is ignored.  Frames
+    are sorted by observation date (then name) when all have one,
+    otherwise by name.
 
     Parameters
     ----------
@@ -214,6 +253,7 @@ def read_frames(source, pattern=('*.fits', '*.fit', '*.fts', '*.fits.gz', '*.fit
         paths = sorted(set(p for pat in pattern for p in glob.glob(os.path.join(source, pat))))
     else:
         paths = sorted(glob.glob(source))
+    paths = _dedupe(paths)
     frames = []
     for p in paths:
         try:
