@@ -124,12 +124,16 @@ def fiber_throughput(flat_spectra, smooth=51):
     return [t/med for t in out]
 
 
-def find_sky_fibers(spectra, throughput, frac=1.3, minsky=2):
+def find_sky_fibers(spectra, throughput, frac=1.3, minsky=2, basefrac=0.05, mintp=0.3):
     """Find the fibers that look like sky: the faintest group.
 
     A fiber is sky if its throughput-corrected median flux is within
     `frac` of the faintest fibers' level (the median of the faintest
-    `minsky`).
+    ``max(minsky, basefrac*n)``).  Fibers that cannot be on the common
+    wavelength axis (no wavelengths while others have them) and fibers with
+    anomalously low throughput (broken or partly lit, below `mintp` times
+    the median) are not candidates: they would set a level that no real sky
+    fiber reaches.
 
     Parameters
     ----------
@@ -141,32 +145,53 @@ def find_sky_fibers(spectra, throughput, frac=1.3, minsky=2):
         Largest level, relative to the faintest fibers', for a sky fiber.
         Default 1.3.
     minsky : int, optional
-        Number of faintest fibers that set the base level.  Default 2.
+        Smallest number of faintest fibers that set the base level.
+        Default 2.
+    basefrac : float, optional
+        Fraction of the candidate fibers that set the base level, if more
+        than `minsky`.  Default 0.05.
+    mintp : float, optional
+        Smallest median throughput, relative to the median of all fibers,
+        for a candidate.  Default 0.3.
 
     Returns
     -------
     sky : list of int
         Indices of the sky fibers, faintest first.
     lev : numpy.ndarray
-        The throughput-corrected median level of every fiber.
+        The throughput-corrected median level of every fiber (NaN for
+        fibers that are not candidates).
     """
-    lev = []
-    for sp, t in zip(spectra, throughput):
+    n = len(spectra)
+    tmed = np.array([np.nanmedian(t) if np.size(t) else np.nan for t in throughput], float)
+    ref = np.nanmedian(tmed)
+    anywave = any(sp.wave is not None for sp in spectra)
+    lev = np.full(n, np.nan)
+    for i, (sp, t) in enumerate(zip(spectra, throughput)):
+        if anywave and sp.wave is None:
+            continue
+        if not (tmed[i] >= mintp*ref):
+            continue
         d, _ = _density(sp)
-        lev.append(np.nanmedian(d/t))
-    lev = np.array(lev)
-    order = np.argsort(lev)
-    base = np.median(lev[order[:minsky]])
+        lev[i] = np.nanmedian(d/t)
+    cand = np.flatnonzero(np.isfinite(lev))
+    if cand.size == 0:
+        return [], lev
+    order = cand[np.argsort(lev[cand])]
+    nb = max(minsky, int(np.ceil(basefrac*cand.size)))
+    base = np.median(lev[order[:nb]])
     sky = [int(i) for i in order if lev[i] <= frac*base]
     return sky, lev
 
 
-def sky_model(spectra, throughput, sky_idx, knot_pix=0.8, ridge=1e-6):
+def sky_model(spectra, throughput, sky_idx, knot_pix=0.8, ridge=1e-6, reject=True):
     """Fit a B-spline sky density in wavelength to the sky fibers.
 
     All sky-fiber samples are fitted together by weighted least squares
     (cubic spline, small ridge damping), then refitted once with samples
-    beyond 5 robust sigma rejected (cosmic rays left in a sky fiber).
+    beyond 5 robust sigma rejected (cosmic rays left in a sky fiber).  When
+    some sky fibers have wavelengths, only those are used (the fit is in
+    wavelength); non-finite positions are dropped.
 
     Parameters
     ----------
@@ -180,6 +205,11 @@ def sky_model(spectra, throughput, sky_idx, knot_pix=0.8, ridge=1e-6):
         Knot spacing in units of the median sample spacing.  Default 0.8.
     ridge : float, optional
         Ridge (damping) term of the least-squares fit.  Default 1e-6.
+    reject : bool, optional
+        After the fit, drop sky fibers whose median residual is a positive
+        outlier (more than 4 robust sigmas of the fibers' medians, and at
+        least 0.5 sigma per sample: a faint star in a "sky" fiber) and fit
+        again.  At most half the fibers are dropped.  Default True.
 
     Returns
     -------
@@ -187,24 +217,34 @@ def sky_model(spectra, throughput, sky_idx, knot_pix=0.8, ridge=1e-6):
         A function ``sky(wave)`` giving the density per unit wavelength (per
         unit s if there are no wavelengths); NaN outside the fitted range.
     """
-    xs, ys, ws = [], [], []
+    xs, ys, ws, fids = [], [], [], []
     disp = []
+    # the sky is a function of wavelength: when some sky fibers have
+    # wavelengths, those without cannot be put on the same axis
+    with_wave = [i for i in sky_idx if spectra[i].wave is not None]
+    if with_wave:
+        sky_idx = with_wave
     for i in sky_idx:
         sp = spectra[i]
         d, iv = _density(sp)
         t = throughput[i]
-        w = sp.wave if sp.wave is not None else sp.s
+        w = np.asarray(sp.wave if sp.wave is not None else sp.s, float)
         dl = np.abs(np.gradient(w, sp.s))
-        disp.append(np.median(dl))
-        ok = np.isfinite(d) & (iv > 0) & np.isfinite(t) & (t > 0)
+        if not np.isfinite(dl).any():
+            continue
+        disp.append(np.nanmedian(dl))
+        # (a single non-finite abscissa would make every knot NaN)
+        ok = np.isfinite(d) & (iv > 0) & np.isfinite(t) & (t > 0) & np.isfinite(w) & np.isfinite(dl)
         xs.append(w[ok])
         ys.append((d/t/dl)[ok])
         ws.append((iv*t**2*dl**2)[ok])
+        fids.append(np.full(int(ok.sum()), i))
     x = np.concatenate(xs)
     y = np.concatenate(ys)
     wt = np.concatenate(ws)
     o = np.argsort(x)
     x, y, wt = x[o], y[o], wt[o]
+    fid = np.concatenate(fids)[o]               # fiber of each sample
     step = knot_pix*np.median(disp)
     inner = np.arange(x[0] + step, x[-1] - step/2, step)
     k = 3
@@ -221,6 +261,19 @@ def sky_model(spectra, throughput, sky_idx, knot_pix=0.8, ridge=1e-6):
     A = diags(sw*good) @ B
     c = lsqr(A, y*sw*good, damp=np.sqrt(ridge))[0]
     spl = BSpline(knots, c, k, extrapolate=False)
+    if reject and np.unique(fid).size >= 4:
+        # a "sky" fiber with a faint star has positive residuals everywhere:
+        # drop fibers whose median residual (in sigmas of the fiber medians)
+        # is a positive outlier, and fit again without them
+        r = (y - B @ c)*np.sqrt(wt)
+        ids = np.unique(fid)
+        med = np.array([np.median(r[fid == f]) for f in ids])
+        mad = 1.4826*np.median(np.abs(med - np.median(med)))
+        drop = ids[med - np.median(med) > max(4*mad, 0.5)]
+        if drop.size and drop.size <= ids.size//2:
+            keep = [i for i in sky_idx if i not in set(drop.tolist())]
+            return sky_model(spectra, throughput, keep, knot_pix=knot_pix, ridge=ridge,
+                             reject=False)
     return spl
 
 
@@ -230,7 +283,9 @@ def flatfield_and_sky(spectra, throughput, sky_idx=None, log=None, name=''):
     Flux in the returned spectra is per sample (like the input) divided by
     the fiber's relative throughput, minus the sky; ``sky`` holds the sky
     that was subtracted (same units).  Samples where the sky model is
-    undefined get zero inverse variance.
+    undefined get zero inverse variance.  When the sky fibers have
+    wavelengths, fibers without them are not sky-subtracted (``sky`` is
+    None).
 
     Parameters
     ----------
@@ -260,6 +315,7 @@ def flatfield_and_sky(spectra, throughput, sky_idx=None, log=None, name=''):
             log.add('sky', name, {'sky_fibers': sky_idx},
                     evidence={'levels': [float(v) for v in lev]})
     spl = sky_model(spectra, throughput, sky_idx) if len(sky_idx) >= 1 else None
+    sky_has_wave = any(spectra[i].wave is not None for i in sky_idx)
     out = []
     for i, (sp, t) in enumerate(zip(spectra, throughput)):
         w = sp.wave if sp.wave is not None else sp.s
@@ -268,8 +324,12 @@ def flatfield_and_sky(spectra, throughput, sky_idx=None, log=None, name=''):
         flux = sp.flux/tt
         ivar = sp.ivar*tt**2
         sky = None
-        if spl is not None:
-            sky = spl(w)*dl*sp.width
+        # the sky model is in wavelength when the sky fibers had wavelengths;
+        # a fiber without them cannot be sky-subtracted
+        if spl is not None and (sp.wave is not None or not sky_has_wave):
+            # evaluate on the model's own axis (wavelength, or s if the sky
+            # fibers had no wavelengths)
+            sky = spl(w if sky_has_wave else sp.s)*(dl if sky_has_wave else 1.0)*sp.width
             flux = flux - np.nan_to_num(sky, nan=0.0)
             bad = ~np.isfinite(sky)
             ivar = np.where(bad, 0.0, ivar)

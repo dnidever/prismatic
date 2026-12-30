@@ -27,6 +27,14 @@ The automatic pipeline
 10. **Extraction.** Fiber frames use the joint extraction, followed by the sky
     subtraction. In slits, an object is found and extracted optimally with the sky
     fitted.
+11. **Stacks.** Science exposures of one field are grouped without headers: same
+    apertures, and a rank correlation above 0.8 of their per-aperture median
+    fluxes. Each group is combined per aperture (inverse-variance weighted, with
+    samples beyond 5 sigma of the exposures' median rejected) and written as
+    ``stack_<first>+<n>.fits``. Groups whose barycentric corrections differ by more
+    than 2 km/s are not stacked.
+12. **Doppler** (optional). Every calibrated spectrum and every stack is fitted
+    (see below).
 
 .. _classification:
 
@@ -98,6 +106,9 @@ Products
     Extracted spectra, one extension per aperture.
 ``skysub_<frame>.fits``
     Fiber spectra after the throughput correction and sky subtraction.
+``stack_<first>+<n>.fits``
+    The exposures of one field combined per aperture (header ``NEXP`` and
+    ``FRAME1``..). Doppler results for a stack are in ``stars_stack_<first>+<n>.fits``.
 
 All pixel positions are relative to the data section (the detector with the
 overscan removed). Its origin is ``R.detector['origin']``.
