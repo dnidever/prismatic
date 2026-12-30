@@ -558,13 +558,16 @@ def solve_blind(x, ref, flux=None, x_err=None, domain=None, deg=4, nnear=6, tol=
     return best
 
 
-def _significance(sol, nlines, rw, domain, tol_pix, nhyp, threshold=1e-3):
+def _significance(sol, nlines, rw, domain, tol_pix, nhyp, threshold=1e-3, tuned=True):
     """Chance that a wrong solution matches this well; sets ``sol.meta``.
 
     Each detected line lands within +-tol of some reference line at random
     with probability p = 2 tol |dlambda/dx| rho (rho the reference density
     within +-50 dispersions of its predicted wavelength).  The four lines of
-    the seed pattern match by construction, so they are not counted.
+    the seed pattern match by construction, so they are not counted, and
+    neither are the chance matches bought by the polynomial terms above
+    linear (terms tuned to catch lines): about one per term for a dense list
+    such as ThAr at low resolution (n p >= 1), fewer for a sparse one.
     p_false multiplies by the number of hypotheses tested (look-elsewhere),
     and the solution is called reliable if p_false is below `threshold`.
 
@@ -584,6 +587,11 @@ def _significance(sol, nlines, rw, domain, tol_pix, nhyp, threshold=1e-3):
         Number of hypotheses tested.
     threshold : float, optional
         p_false below which the solution is reliable.  Default is 1e-3.
+    tuned : bool, optional
+        The polynomial terms above linear were fitted to these lines (a
+        blind solve).  For a solution whose shape came from elsewhere (a
+        guess or a transfer) pass False: no matches are discounted for
+        them.  Default is True.
 
     Notes
     -----
@@ -602,8 +610,16 @@ def _significance(sol, nlines, rw, domain, tol_pix, nhyp, threshold=1e-3):
     n = int(inref.sum())
     p1 = float(np.clip(pi.mean() if n else 1.0, 1e-12, 1.0))
     # the four lines of the pattern that seeded the solution match by
-    # construction, so they do not count (as in astrometry.net)
-    nseed = 4
+    # construction, so they do not count (as in astrometry.net).  The seed
+    # fixes a linear solution; each higher polynomial term was then tuned to
+    # catch lines, and in a dense line list each such term buys about one
+    # chance match, so those do not count either
+    f = sol.function
+    deg = len(f._cheb.coef) - 1 if getattr(f, 'kind', '') == 'poly' else 1
+    # expected chance matches bought by each term above linear: about one
+    # when the list is dense (n p1 >= 1), negligible when it is sparse
+    nextra = int(round(max(deg - 1, 0)*min(1.0, n*p1))) if tuned else 0
+    nseed = 4 + nextra
     k = max(sol.nmatch, sol.meta.get('nmatch_all', 0)) - nseed
     n = max(n - nseed, 1)
     logp = float(binom.logsf(k-1, n, p1)) if k > 0 else 0.0
@@ -978,7 +994,7 @@ def refine_solution(x, ref, guess, domain, deg=4, tol_pix=None, x_err=None, tol_
     sol = _finalize(x, rw, func, domain, deg, tol_pix, a0, near, crowd)
     if sol is None:
         return None
-    _significance(sol, x.size, rw, domain, tol_pix, nhyp)
+    _significance(sol, x.size, rw, domain, tol_pix, nhyp, tuned=False)
     sol.meta['method'] = 'guess'
     return sol
 

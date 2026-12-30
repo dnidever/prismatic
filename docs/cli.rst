@@ -3,10 +3,14 @@ Command line
 
 Installing Prismatic adds a ``prismatic`` command::
 
-    prismatic reduce RAWDIR [-o OUTDIR] [--linelist FILE] [--override NAME=VALUE ...]
+    prismatic reduce RAWDIR [-o OUTDIR] [-l FILE [-l FILE ...]] [--override NAME=VALUE ...]
                      [--doppler [--vacuum] [-j N]]
     prismatic classify RAWDIR [--override NAME=TYPE ...]
     prismatic simulate OUTDIR [--kind fiber|slit] [--seed N]
+
+``-l`` (``--linelist``) names a lamp line list (wavelengths in the first column,
+optional strengths in the second). Give it once per arc lamp, in any order; each
+lamp is matched to its own list from the arcs (see :ref:`several-lamps`).
 
 ``--doppler`` fits every wavelength-calibrated science spectrum with Doppler
 (star or not, radial velocity, Teff, log g, [Fe/H]; see :doc:`pipeline`) using

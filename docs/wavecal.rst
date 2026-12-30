@@ -83,6 +83,14 @@ four seeds, is multiplied by the number of hypotheses tried. This gives
 ``p_false < 1e-3``. Priors on the wavelength range or the dispersion only remove
 hypotheses, so they also lower ``p_false``.
 
+A blind solution's polynomial terms above linear were fitted to catch lines. In a
+dense list, such as ThAr at a resolution of about 1 Å per pixel, a line falls near
+some reference line by chance with probability :math:`p \sim 0.3`, and each such
+term buys about one chance match. These matches are not counted either: one per
+term when :math:`np \ge 1`, proportionally fewer for a sparse list. Without this
+step, two wrong blind ThAr solutions of a real M2FS night passed with
+``p_false`` of :math:`10^{-4}` and :math:`10^{-6}`.
+
 Transfer between apertures
 --------------------------
 
@@ -92,6 +100,41 @@ cross-correlates an aperture's arc spectrum with a solved one and refines the
 shifted solution with :func:`~prismatic.wavecal.refine_solution`. The number of
 hypotheses is then the number of independent lags, about the range divided by
 the line width, so the same lines give a reliable answer.
+
+.. _several-lamps:
+
+Several lamps
+-------------
+
+A dense lamp at low resolution is a forest of blends that no blind search can
+solve, but it has many more lines than a sparse lamp (NeHgArXe, say). The pipeline
+(:mod:`prismatic.pipeline.arcs`) therefore uses each lamp for what it is good at:
+
+1. Arc frames are grouped by lamp (their spectra correlate), combined per lamp
+   and extracted.
+2. Every lamp is solved blind against every line list on the apertures with the
+   most lines. The most significant (lamp, list) pair is the *primary* lamp, and
+   its solutions that agree with the best one are the seeds.
+3. The other apertures are transferred from their nearest solved neighbors (or
+   solved blind if that is more significant). Apertures that are still not
+   reliable get a second transfer from the nearest reliable ones.
+4. Each other lamp is paired with the remaining list that matches the largest
+   share of its lines. Its lines are matched only within three times the
+   propagated uncertainty of the primary solution, only if exactly one
+   reference line lies in that window, and only if they are not flagged as
+   blends. The lamps' lines are then fitted together. The joint fit may depart
+   from the primary solution only by three times its uncertainty: that fixes
+   the primary's extrapolation beyond its last lines, but chance matches
+   cannot tilt the result. The lamps' ``p_false`` values are combined with
+   Fisher's method.
+5. In a setup with at least five reliable apertures, the mean dispersion must be
+   within 5% of the median, and the central wavelength within six robust sigmas
+   (at least three pixels) of a quadratic trend with aperture number. The trend
+   comes from a trimmed fit. Solutions that fail are marked not reliable, so a
+   wrong solution cannot spread.
+
+The line lists are given in any order (``-l thar.txt -l nehgarxe.txt``); each
+solution's ``meta['lamps']`` records how many lines each lamp contributed.
 
 Slit tilts
 ----------

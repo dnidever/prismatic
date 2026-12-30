@@ -331,8 +331,10 @@ def build_parser():
     r.add_argument('raw', metavar='RAWDIR', help='directory (or glob) of raw FITS frames')
     r.add_argument('-o', '--outdir', default='prismatic_out', metavar='OUTDIR',
                    help='where to write the products (default: %(default)s)')
-    r.add_argument('-l', '--linelist', metavar='FILE',
-                   help='lamp line wavelengths, one per line (first column is used)')
+    r.add_argument('-l', '--linelist', metavar='FILE', action='append',
+                   help='lamp line wavelengths, one per line (first column; optional strengths '
+                        'second).  Give -l once per arc lamp (e.g. -l thar.txt -l nehgarxe.txt), '
+                        'in any order: each lamp is matched to its list from the arcs')
     r.add_argument('--no-wavelength', action='store_true', help='skip the wavelength solution')
     r.add_argument('-f', '--force', action='store_true',
                    help='write into OUTDIR even if it already holds products')
@@ -431,8 +433,9 @@ def cmd_run(a):
     """
     from .pipeline import reduce
     _check_exists(a.raw)
-    if a.linelist is not None and not os.path.isfile(a.linelist):
-        raise CLIError('{}: line list not found'.format(a.linelist))
+    for ll in a.linelist or []:
+        if not os.path.isfile(ll):
+            raise CLIError('{}: line list not found'.format(ll))
     if os.path.exists(os.path.join(a.outdir, 'decisions.json')) and not a.force:
         raise CLIError('{} already holds a reduction; use --force to overwrite'.format(a.outdir))
     if a.linelist is None and not a.no_wavelength and not a.quiet:

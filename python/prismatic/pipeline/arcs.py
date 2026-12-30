@@ -1,0 +1,711 @@
+"""Wavelength solutions of a setup from one or more arc lamps.
+
+A setup can have arcs of several lamps (e.g. a sparse NeHgArXe lamp and a
+dense ThAr lamp) and the user can give one line list per lamp.  Which list
+belongs to which lamp is not known in advance, and at low resolution a dense
+lamp such as ThAr is a forest of blended lines that no blind search can
+solve.  The solution therefore runs in four steps:
+
+1. **Seeds.**  Every lamp is tried against every line list: the apertures
+   with the most lines are solved blind, and the (lamp, list) pair with the
+   most significant solution becomes the *primary* lamp.  Its blind
+   solutions that agree with the best one are the seeds.
+2. **Transfer.**  Every other aperture gets its solution from the nearest
+   solved aperture by cross-correlating the primary lamp's arc spectra (a
+   small search, so a few lines suffice), or from its own blind solve when
+   that is more significant.  Apertures still not reliable get a second
+   transfer from the nearest reliable ones.
+3. **Other lamps.**  Each remaining lamp is matched to the remaining list
+   that its lines fit best, starting from the primary solution.  Every
+   aperture is then refined on that lamp's clean lines (no detected blends,
+   no reference line within two line widths of another), and the lines of
+   all lamps are fitted together.  The false-alarm probabilities of the lamps are
+   independent, so they are combined (Fisher's method).
+4. **Consistency.**  In a multi-aperture setup the dispersion and the
+   wavelength at the center change smoothly from aperture to aperture.
+   Solutions far from the common trend are flagged as not reliable, so a
+   wrong solution cannot spread (it once did: two wrong blind seeds in a
+   dense ThAr list were transferred to 50 fibers).
+
+With one lamp and one list this reduces to the single-lamp solution with
+several cross-checked seeds and the consistency test.
+"""
+
+import numpy as np
+
+from ..wavecal import find_lines, solve_blind, transfer_solution
+from ..wavecal.match import refine_solution, WavelengthSolution, _fit_best_degree
+
+
+def _corr(a, b, maxlag=10):
+    """Largest normalized cross-correlation of two spectra within +-maxlag samples.
+
+    Parameters
+    ----------
+    a, b : array_like
+        Spectra (NaN treated as 0; the shorter length is used).
+    maxlag : int, optional
+        Largest lag tried.  Default 10.
+
+    Returns
+    -------
+    float
+        Peak correlation coefficient (-1 to 1).
+    """
+    from ..classify.frames import _corr as corr
+    return corr(a, b, maxlag=maxlag)
+
+
+def group_lamps(arc_idx, feats, minr=0.8):
+    """Group arc frames by lamp: frames whose spectra correlate are the same lamp.
+
+    Parameters
+    ----------
+    arc_idx : list of int
+        Indices of the arc frames.
+    feats : list of dict
+        Classification features; ``'spec'`` (spectrum along the dispersion)
+        is used.
+    minr : float, optional
+        Correlation above which two frames are the same lamp.  Default 0.8.
+
+    Returns
+    -------
+    list of list of int
+        The groups, in order of first appearance.
+    """
+    groups = []
+    for i in arc_idx:
+        for g in groups:
+            if _corr(feats[i]['spec'], feats[g[0]]['spec']) > minr:
+                g.append(i)
+                break
+        else:
+            groups.append([i])
+    return groups
+
+
+def detect_lines(aex):
+    """Detect the arc lines of every aperture.
+
+    Parameters
+    ----------
+    aex : Extraction
+        Extracted arc spectra (one per aperture).
+
+    Returns
+    -------
+    list of astropy.table.Table
+        Lines of each aperture (``x``, ``x_err``, ``flux``, ...).
+    """
+    out = []
+    for sp in aex:
+        ok = np.isfinite(sp.flux)
+        out.append(find_lines(np.where(ok, sp.flux, 0.0), err=np.where(ok, sp.err, np.inf),
+                              x=sp.s))
+    return out
+
+
+def _logpf(sol):
+    """Natural log of a solution's false-alarm probability (0 if unknown).
+
+    Parameters
+    ----------
+    sol : WavelengthSolution or None
+        The solution.
+
+    Returns
+    -------
+    float
+        log(p_false); 0 for None.
+    """
+    if sol is None:
+        return 0.0
+    p = sol.meta.get('p_false')
+    if p is None:
+        return 0.0
+    if p > 0:
+        return float(np.log(p))
+    # p_false underflowed: rebuild it from log(p_random) and the trials
+    return float(sol.meta.get('logp', -700.0) + np.log(max(sol.meta.get('nhypotheses', 1), 1)))
+
+
+def _agree(sol_a, sol_b, len_a, len_b, maxshift=0.15, maxdisp=0.05):
+    """Do two solutions of different apertures describe the same setup?
+
+    Apertures of one setup can be shifted along the dispersion, but their
+    dispersions are nearly equal and their wavelength ranges overlap.
+
+    Parameters
+    ----------
+    sol_a, sol_b : WavelengthSolution
+        The solutions.
+    len_a, len_b : float
+        Lengths of the two apertures.
+    maxshift : float, optional
+        Largest allowed shift of the central wavelength, as a fraction of
+        the wavelength range.  Default 0.15.
+    maxdisp : float, optional
+        Largest allowed relative difference of the mean dispersion.
+        Default 0.05.
+
+    Returns
+    -------
+    bool
+        True if they agree.
+    """
+    wa = sol_a(np.array([0.0, len_a]))
+    wb = sol_b(np.array([0.0, len_b]))
+    da, db = (wa[1]-wa[0])/len_a, (wb[1]-wb[0])/len_b
+    if da*db <= 0 or abs(da/db - 1) > maxdisp:
+        return False
+    rng = abs(wa[1]-wa[0])
+    return abs(np.mean(wa) - np.mean(wb)) < maxshift*rng
+
+
+def find_seeds(lamps, refs, aps, nseed=5, log=None, tag=''):
+    """Choose the primary (lamp, list) pair and its seed solutions.
+
+    Parameters
+    ----------
+    lamps : list of dict
+        One per lamp: ``'aex'`` (extracted arc), ``'lines'`` (from
+        :func:`detect_lines`) and ``'name'``.
+    refs : list of ReferenceIndex
+        The line lists.
+    aps : ApertureSet
+        The apertures.
+    nseed : int, optional
+        Apertures (most lines first) solved blind per (lamp, list) pair.
+        Default 5.
+    log : DecisionLog, optional
+        The log.
+    tag : str, optional
+        Setup name for the log.
+
+    Returns
+    -------
+    dict or None
+        ``'lamp'``, ``'ref'`` (indices of the primary pair), ``'seeds'``
+        (list of (aperture index, solution)), ``'scores'`` (best log p_false
+        of every pair), or None if no pair gives any solution.
+    """
+    best = None
+    scores = {}
+    for k, lamp in enumerate(lamps):
+        order = np.argsort([-len(t) for t in lamp['lines']])
+        cand = [j for j in order if len(lamp['lines'][j]) >= 5][:nseed]
+        for r, ref in enumerate(refs):
+            sols = []
+            for j in cand:
+                t = lamp['lines'][j]
+                sol = solve_blind(t['x'], ref, flux=t['flux'], x_err=t['x_err'],
+                                  domain=(0.0, aps[j].length))
+                if sol is not None:
+                    sols.append((j, sol))
+            if not sols:
+                scores[(k, r)] = 0.0
+                continue
+            sols.sort(key=lambda js: _logpf(js[1]))
+            j0, s0 = sols[0]
+            # seeds: the best solution and the reliable ones that agree with it
+            seeds = [(j0, s0)] + [(j, s) for j, s in sols[1:]
+                                  if s.meta.get('reliable') and
+                                  _agree(s0, s, aps[j0].length, aps[j].length)]
+            score = _logpf(s0)
+            scores[(k, r)] = score
+            if best is None or score < best['score']:
+                best = {'lamp': k, 'ref': r, 'seeds': seeds, 'score': score}
+    if best is None:
+        return None
+    best['scores'] = scores
+    if log is not None:
+        k, r = best['lamp'], best['ref']
+        j0, s0 = best['seeds'][0]
+        log.add('wavecal', tag, 'primary lamp {:s} with line list {:d}'.format(lamps[k]['name'], r+1),
+                confidence=float(1 - min(1.0, np.exp(best['score']))),
+                evidence={'seed_apertures': [int(j) for j, _ in best['seeds']],
+                          'seed_range': [float(s0(0.0)), float(s0(aps[j0].length))],
+                          'log_p_false': {'{:s}/list{:d}'.format(lamps[a]['name'], b+1): float(v)
+                                          for (a, b), v in scores.items()}})
+    return best
+
+
+def assign_lists(lamps, refs, primary, aps, minfrac=0.4):
+    """Match every other lamp to the line list its lines fit best.
+
+    Each remaining lamp is refined, in the seed aperture, on every line
+    list not taken by the primary lamp, starting from the seed solution;
+    the list that matches the largest fraction of its lines is chosen if
+    the fraction reaches `minfrac`.
+
+    Parameters
+    ----------
+    lamps : list of dict
+        The lamps (see :func:`find_seeds`).
+    refs : list of ReferenceIndex
+        The line lists.
+    primary : dict
+        Result of :func:`find_seeds`.
+    aps : ApertureSet
+        The apertures.
+    minfrac : float, optional
+        Smallest fraction of a lamp's lines that must match.  Default 0.4.
+
+    Returns
+    -------
+    dict
+        Lamp index -> (list index, matched fraction) for the lamps that got
+        a list.  The primary lamp maps to its own list.
+    """
+    k0, r0 = primary['lamp'], primary['ref']
+    j0, s0 = primary['seeds'][0]
+    out = {k0: (r0, 1.0)}
+    free = [r for r in range(len(refs)) if r != r0] or [r0]
+    for k, lamp in enumerate(lamps):
+        if k == k0:
+            continue
+        t = lamp['lines'][j0]
+        if len(t) < 5:
+            continue
+        bestr = None
+        for r in free:
+            sol = refine_solution(t['x'], refs[r], s0.function, (0.0, aps[j0].length),
+                                  x_err=t['x_err'], tol_start=2.0)
+            if sol is None:
+                continue
+            frac = sol.nmatch/max(len(t), 1)
+            if bestr is None or frac > bestr[1]:
+                bestr = (r, frac)
+        if bestr is not None and bestr[1] >= minfrac:
+            out[k] = bestr
+    return out
+
+
+def _fisher(logps):
+    """Combine independent p-values with Fisher's method.
+
+    Parameters
+    ----------
+    logps : list of float
+        Natural logs of the p-values.
+
+    Returns
+    -------
+    float
+        Natural log of the combined p-value.
+    """
+    from scipy.stats import chi2
+    logps = [min(lp, 0.0) for lp in logps]
+    if not logps:
+        return 0.0
+    if len(logps) == 1:
+        return logps[0]
+    return float(chi2.logsf(-2*np.sum(logps), 2*len(logps)))
+
+
+def _match_within(t, ref, primary_sol, ap, nsig=3.0, min_pix=0.1, maxiter=5):
+    """Match a lamp's lines to a line list within the primary solution's uncertainty.
+
+    A dense list (ThAr at low resolution) has a line every pixel or two, so
+    any tolerance of a few tenths of a pixel catches chance coincidences.
+    Here a line is matched only if a single reference line lies within
+    `nsig` times the propagated uncertainty of the solution at its position
+    (at least `min_pix` pixels).  The matches are fitted together with the
+    primary lines and the window shrinks with the joint fit's uncertainty.
+
+    Parameters
+    ----------
+    t : astropy.table.Table
+        Detected lines of the lamp (``x``).
+    ref : ReferenceIndex
+        The lamp's line list.
+    primary_sol : WavelengthSolution
+        Solution from the primary lamp.
+    ap : Aperture
+        The aperture (for its length).
+    nsig : float, optional
+        Window half-width in sigmas.  Default 3.
+    min_pix : float, optional
+        Smallest window half-width, in pixels.  Default 0.1.
+    maxiter : int, optional
+        Match-and-fit iterations.  Default 5.
+
+    Returns
+    -------
+    WavelengthSolution or None
+        The lamp's matches (fitted with the primary lines), with
+        ``meta['p_false']`` for the lamp's matches alone; None if fewer than
+        3 lines match.
+    """
+    from scipy.stats import binom
+    rw = np.sort(np.asarray(ref.wave if hasattr(ref, 'wave') else ref, float))
+    x = np.asarray(t['x'], float)
+    dom = (0.0, ap.length)
+    cur = primary_sol
+    di = np.array([], int)
+    for _ in range(maxiter):
+        pw = cur(x)
+        disp = np.abs(cur.dispersion(x))
+        win = np.maximum(nsig*_fit_uncertainty(cur, x), min_pix*disp)
+        lo = np.searchsorted(rw, pw - win)
+        hi = np.searchsorted(rw, pw + win)
+        one = (hi - lo) == 1                        # exactly one candidate
+        new = np.flatnonzero(one)
+        if new.size < 3:
+            return None
+        rj = lo[new]
+        xx = np.concatenate([primary_sol.x, x[new]])
+        ww = np.concatenate([primary_sol.wave, rw[rj]])
+        func, good = _fit_best_degree(xx, ww, 4, dom)
+        cur = WavelengthSolution(func, xx[good], ww[good], primary_sol.nlines + x.size,
+                                 primary_sol.tol)
+        if np.array_equal(new, di):
+            break
+        di = new
+    keep = good[primary_sol.x.size:]
+    di, rj = di[keep], rj[keep]
+    if di.size < 3:
+        return None
+    # chance of this many matches: a line matches at random with probability
+    # (2 window) x (local density); no search is involved, so no trials factor
+    pw = cur(x)
+    disp = np.abs(cur.dispersion(x))
+    win = np.maximum(nsig*_fit_uncertainty(cur, x), min_pix*disp)
+    h = 50*disp
+    dens = (np.searchsorted(rw, pw + h) - np.searchsorted(rw, pw - h))/(2*h)
+    inref = (pw > rw[0]) & (pw < rw[-1])
+    p1 = float(np.clip(np.mean(2*win[inref]*dens[inref]) if inref.any() else 1.0, 1e-12, 1.0))
+    logp = float(binom.logsf(di.size - 1, max(int(inref.sum()), di.size), p1))
+    sol = WavelengthSolution(cur.function, x[di], rw[rj], x.size, float(np.median(win/disp)),
+                             meta={'p_line': p1, 'logp': logp, 'nhypotheses': 1,
+                                   'p_false': float(np.exp(logp)),
+                                   'reliable': bool(logp < np.log(1e-3))})
+    return sol
+
+
+def _fit_uncertainty(sol, s):
+    """Propagated 1-sigma uncertainty of a fitted solution at positions s.
+
+    Uses the least-squares covariance of a Chebyshev fit of the solution's
+    degree to its matched lines, scaled by the residual scatter (at least
+    0.05 pixels).
+
+    Parameters
+    ----------
+    sol : WavelengthSolution
+        The solution (polynomial).
+    s : array_like
+        Positions.
+
+    Returns
+    -------
+    ndarray
+        Uncertainty of lambda(s), in wavelength units (inf if the fit has
+        too few lines).
+    """
+    from numpy.polynomial import chebyshev as C
+    s = np.asarray(s, float)
+    f = sol.function
+    if getattr(f, 'kind', '') != 'poly' or sol.x.size == 0:
+        return np.full(s.shape, np.inf)
+    dom = f._cheb.domain
+    deg = len(f._cheb.coef) - 1
+    if sol.x.size <= deg + 1:
+        return np.full(s.shape, np.inf)
+
+    def scaled(v):
+        return (2*np.asarray(v, float) - dom[0] - dom[1])/(dom[1] - dom[0])
+
+    A = C.chebvander(scaled(sol.x), deg)
+    disp = np.abs(f.derivative(sol.x))
+    sigma = max(float(np.sqrt(np.sum(sol.resid**2)/(sol.x.size - deg - 1))),
+                0.05*float(np.median(disp)))
+    cov = np.linalg.pinv(A.T @ A)*sigma**2
+    B = C.chebvander(scaled(s), deg)
+    return np.sqrt(np.maximum(np.einsum('ij,jk,ik->i', B, cov, B), 0))
+
+
+def combine_lamps(j, primary_sol, lamps, refs, assign, k0, ap, threshold=1e-3):
+    """Refine one aperture on the other lamps and fit all lamps' lines together.
+
+    Parameters
+    ----------
+    j : int
+        Aperture index.
+    primary_sol : WavelengthSolution
+        The aperture's solution from the primary lamp.
+    lamps : list of dict
+        The lamps.
+    refs : list of ReferenceIndex
+        The line lists.
+    assign : dict
+        Lamp -> (list, fraction), from :func:`assign_lists`.
+    k0 : int
+        Index of the primary lamp.
+    ap : Aperture
+        The aperture.
+    threshold : float, optional
+        Combined false-alarm probability below which the solution is
+        reliable.  Default 1e-3.
+
+    Returns
+    -------
+    WavelengthSolution
+        The combined solution, with ``meta['lamps']`` (lines matched per
+        lamp), ``meta['p_false']`` (combined) and ``meta['reliable']``.
+    """
+    dom = (0.0, ap.length)
+    xs, ws = [primary_sol.x], [primary_sol.wave]
+    logps = [_logpf(primary_sol)]
+    nl = primary_sol.nlines
+    per = {lamps[k0]['name']: int(primary_sol.nmatch)}
+    for k, (r, _) in assign.items():
+        if k == k0:
+            continue
+        t = lamps[k]['lines'][j]
+        # only clean lines: a blend of two lines (common in a dense lamp at low
+        # resolution) has a biased center and would pull the joint fit
+        if 'blend' in t.colnames:
+            t = t[~np.asarray(t['blend'], bool)]
+        if len(t) < 3:
+            continue
+        sol = _match_within(t, refs[r], primary_sol, ap)
+        if sol is None:
+            continue
+        xs.append(sol.x)
+        ws.append(sol.wave)
+        logps.append(_logpf(sol))
+        nl += sol.nlines
+        per[lamps[k]['name']] = int(sol.nmatch)
+    if len(xs) == 1:
+        primary_sol.meta['lamps'] = per
+        return primary_sol
+    x, w = np.concatenate(xs), np.concatenate(ws)
+    func, good = _fit_best_degree(x, w, 4, dom)
+    # In a dense list many matches are chance coincidences that can tilt the
+    # joint fit.  The joint fit may move away from the primary solution only
+    # where the primary is uncertain (e.g. extrapolated beyond its lines).
+    s = np.linspace(0, ap.length, 100)
+    sig = _fit_uncertainty(primary_sol, s)
+    disp = np.abs(primary_sol.dispersion(s))
+    if np.any(np.abs(func(s) - primary_sol(s)) > 3*sig + 0.05*disp):
+        primary_sol.meta['lamps'] = {lamps[k0]['name']: per[lamps[k0]['name']]}
+        primary_sol.meta['other_lamps_rejected'] = True
+        return primary_sol
+    disp = np.abs(func.derivative(x))
+    tol = float(np.median(np.abs(w[good] - func(x[good]))/disp[good])*3 + 0.1) if good.sum() else 0.5
+    logp = _fisher(logps)
+    meta = {'method': primary_sol.meta.get('method', ''), 'lamps': per,
+            'p_false': float(np.exp(logp)), 'logp': logp, 'nhypotheses': 1,
+            'p_false_lamps': [float(np.exp(lp)) for lp in logps],
+            'reliable': bool(logp < np.log(threshold))}
+    return WavelengthSolution(func, x[good], w[good], nl, tol, meta=meta)
+
+
+def check_consistency(sols, aps, log=None, tag='', nmad=6.0, maxdisp=0.05):
+    """Flag solutions far from the common trend of a multi-aperture setup.
+
+    The mean dispersion must be within `maxdisp` of the median of the
+    reliable solutions, and the central wavelength within `nmad` robust
+    sigmas (at least 3 pixels) of a quadratic trend with aperture index.
+    Needs at least 5 reliable solutions; otherwise nothing is flagged.
+
+    Parameters
+    ----------
+    sols : dict
+        Aperture index -> WavelengthSolution or None; flagged solutions get
+        ``meta['reliable'] = False`` and ``meta['inconsistent'] = True``.
+    aps : ApertureSet
+        The apertures.
+    log : DecisionLog, optional
+        The log.
+    tag : str, optional
+        Setup name.
+    nmad : float, optional
+        Threshold on the central-wavelength residual, in robust sigmas.
+        Default 6.
+    maxdisp : float, optional
+        Largest relative difference from the median dispersion.  Default 0.05.
+
+    Returns
+    -------
+    list of int
+        The apertures flagged.
+    """
+    idx = [j for j, s in sols.items() if s is not None and s.meta.get('reliable')]
+    if len(idx) < 5:
+        return []
+    idx = np.array(sorted(idx))
+    L = np.array([aps[j].length for j in idx])
+    wc = np.array([float(sols[j](0.5*aps[j].length)) for j in idx])
+    dc = np.array([float(sols[j](aps[j].length) - sols[j](0.0))/aps[j].length for j in idx])
+    md = np.median(dc)
+    bad = (dc*md <= 0) | (np.abs(dc/md - 1) > maxdisp)
+    ok = ~bad
+    if ok.sum() >= 5:
+        # robust quadratic trend of the central wavelength with aperture
+        # index, started by a trimmed fit (the best 60% of the points refitted
+        # until stable), so outliers cannot pull the trend toward themselves
+        deg = min(2, ok.sum()-3)
+        use = ok.copy()
+        h = max(int(np.ceil(0.6*ok.sum())), deg + 2)
+        for _ in range(10):
+            c = np.polyfit(idx[use], wc[use], deg)
+            r = wc - np.polyval(c, idx)
+            ar = np.where(ok, np.abs(r), np.inf)
+            new = np.zeros_like(ok)
+            new[np.argsort(ar)[:h]] = True
+            if np.array_equal(new, use):
+                break
+            use = new
+        sig = 1.4826*np.median(np.abs(r[use] - np.median(r[use])))
+        ok = ~bad & (np.abs(r) <= max(nmad*sig, 3*abs(md)))
+        for _ in range(5):
+            if ok.sum() < 4:
+                break
+            c = np.polyfit(idx[ok], wc[ok], min(2, ok.sum()-3))
+            r = wc - np.polyval(c, idx)
+            sig = 1.4826*np.median(np.abs(r[ok] - np.median(r[ok])))
+            lim = max(nmad*sig, 3*abs(md))
+            new = ~bad & (np.abs(r) <= lim)
+            if np.array_equal(new, ok):
+                break
+            ok = new
+        bad = ~ok
+    flagged = [int(j) for j in idx[bad]]
+    for j in flagged:
+        sols[j].meta['reliable'] = False
+        sols[j].meta['inconsistent'] = True
+    if log is not None and flagged:
+        log.warn('wavecal', tag, '{:d} solutions disagree with the other apertures: {}'.format(
+            len(flagged), flagged))
+    return flagged
+
+
+def solve_lamps(lamps, refs, aps, log=None, tag='', nseed=5):
+    """Solve the wavelengths of all apertures of a setup from one or more lamps.
+
+    See the module docstring for the method.
+
+    Parameters
+    ----------
+    lamps : list of dict
+        One per lamp: ``'name'`` and ``'aex'`` (the lamp's combined arc,
+        extracted with the setup's apertures).  ``'lines'`` is added.
+    refs : list of ReferenceIndex
+        The line lists (one per lamp, in any order; one list may serve all).
+    aps : ApertureSet
+        The apertures; reliable solutions are set as their ``wavelength``.
+    log : DecisionLog, optional
+        The log.
+    tag : str, optional
+        Setup name for the log.
+    nseed : int, optional
+        Apertures solved blind per (lamp, list) pair.  Default 5.
+
+    Returns
+    -------
+    sols : dict
+        Aperture index -> WavelengthSolution, or None where none was found.
+    info : dict
+        ``'primary'`` (lamp index), ``'assign'`` (lamp -> list, fraction).
+    """
+    for lamp in lamps:
+        lamp['lines'] = detect_lines(lamp['aex'])
+    n = len(aps)
+    sols = {j: None for j in range(n)}
+    prim = find_seeds(lamps, refs, aps, nseed=nseed, log=log, tag=tag)
+    if prim is None:
+        if log is not None:
+            log.warn('wavecal', tag, 'no solution for any lamp and line list')
+        return sols, {'primary': None, 'assign': {}}
+    k0, r0 = prim['lamp'], prim['ref']
+    assign = assign_lists(lamps, refs, prim, aps)
+    if log is not None and len(lamps) > 1:
+        log.add('wavecal', tag, 'lamps and line lists',
+                evidence={lamps[k]['name']: {'list': r+1, 'matched_fraction': float(f)}
+                          for k, (r, f) in assign.items()})
+    lamp0 = lamps[k0]
+    ref0 = refs[r0]
+    aex0 = lamp0['aex']
+    psol = {}                                   # primary-lamp solutions
+    for j, s in prim['seeds']:
+        psol[j] = s
+    # transfer outward from the seeds: nearest unsolved aperture first, from
+    # the nearest solved apertures (positions change smoothly across a setup)
+    todo = [j for j in range(n) if j not in psol]
+    while todo:
+        solved = np.array(sorted(j for j, s in psol.items()
+                                 if s is not None and s.meta.get('reliable', True)))
+        if solved.size == 0:
+            solved = np.array(sorted(prim['seeds'][0][:1]))
+        dist = [np.min(np.abs(solved - j)) for j in todo]
+        j = todo.pop(int(np.argmin(dist)))
+        t = lamp0['lines'][j]
+        ap = aps[j]
+        if len(t) < 3:
+            psol[j] = None
+            continue
+        near = solved[np.argsort(np.abs(solved - j))[:2]]
+        best = None
+        for r in near:
+            cand = transfer_solution(aex0[r].s, aex0[r].flux, psol[r].function, aex0[j].s,
+                                     aex0[j].flux, t['x'], ref0, (0.0, ap.length),
+                                     x_err=t['x_err'])
+            if cand is not None:
+                cand.meta['method'] = 'transfer from ap{:d}'.format(int(r))
+                if best is None or _logpf(cand) < _logpf(best):
+                    best = cand
+        if (best is None or not best.meta.get('reliable')) and len(t) >= 5:
+            cand = solve_blind(t['x'], ref0, flux=t['flux'], x_err=t['x_err'],
+                               domain=(0.0, ap.length))
+            if cand is not None and (best is None or _logpf(cand) < _logpf(best)):
+                cand.meta['method'] = 'blind'
+                best = cand
+        psol[j] = best
+    # second pass: apertures still not reliable get another transfer from the
+    # nearest reliable ones (which may have been solved after them)
+    good = np.array(sorted(j for j, s in psol.items() if s is not None and s.meta.get('reliable')))
+    for j in range(n):
+        s = psol.get(j)
+        t = lamp0['lines'][j]
+        if good.size == 0 or len(t) < 3 or (s is not None and s.meta.get('reliable')):
+            continue
+        for r in good[np.argsort(np.abs(good - j))[:2]]:
+            cand = transfer_solution(aex0[r].s, aex0[r].flux, psol[r].function, aex0[j].s,
+                                     aex0[j].flux, t['x'], ref0, (0.0, aps[j].length),
+                                     x_err=t['x_err'])
+            if cand is not None and (psol[j] is None or _logpf(cand) < _logpf(psol[j])):
+                cand.meta['method'] = 'transfer from ap{:d}'.format(int(r))
+                psol[j] = cand
+    # the other lamps, and all lamps' lines fitted together
+    for j in range(n):
+        s = psol.get(j)
+        if s is None:
+            continue
+        if 'method' not in s.meta:
+            s.meta['method'] = 'blind (seed)'
+        sols[j] = combine_lamps(j, s, lamps, refs, assign, k0, aps[j])
+    check_consistency(sols, aps, log=log, tag=tag)
+    for j in range(n):
+        sol = sols[j]
+        subj = '{:s}/ap{:d}'.format(tag, j)
+        if sol is None:
+            if log is not None:
+                log.warn('wavecal', subj, 'no solution')
+            continue
+        if log is not None:
+            log.add('wavecal', subj, [float(sol(0.0)), float(sol(aps[j].length))],
+                    confidence=1 - sol.meta.get('p_false', 1.0),
+                    evidence={'method': sol.meta.get('method'), 'nmatch': sol.nmatch,
+                              'nlines': sol.nlines, 'rms_pix': sol.rms_pix,
+                              'p_false': sol.meta.get('p_false'),
+                              'lamps': sol.meta.get('lamps')})
+        if sol.meta.get('reliable'):
+            aps[j].wavelength = sol.function
+        elif log is not None:
+            log.warn('wavecal', subj, 'solution not reliable (p_false {:.2g}{})'.format(
+                sol.meta.get('p_false', 1.0),
+                ', inconsistent with the other apertures' if sol.meta.get('inconsistent') else ''))
+    return sols, {'primary': k0, 'assign': assign}

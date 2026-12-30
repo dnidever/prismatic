@@ -18,9 +18,11 @@ The automatic pipeline
    (see :doc:`tracing`).
 7. **Tilts.** For slits, the tilt of the lines of constant wavelength is measured
    in the combined arc.
-8. **Wavelengths.** The aperture with the most arc lines is solved blind. The
-   others are transferred by cross-correlation, or solved blind if that fails
-   (see :doc:`wavecal`).
+8. **Wavelengths.** Arcs are combined per lamp. The lamp and line list that give
+   the most significant blind solution seed the setup. The other apertures are
+   transferred by cross-correlation (or solved blind if that is better), the
+   other lamps' lines refine every solution, and solutions inconsistent with
+   the rest of the setup are flagged (see :ref:`several-lamps` in :doc:`wavecal`).
 9. **Flat field.** Fiber throughputs come from the flat.
 10. **Extraction.** Fiber frames use the joint extraction, followed by the sky
     subtraction. In slits, an object is found and extracted optimally with the sky

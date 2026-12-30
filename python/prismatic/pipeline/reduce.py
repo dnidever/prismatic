@@ -264,10 +264,12 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
     ----------
     source : str or list
         Directory, glob pattern, or list of FITS files.
-    linelist : array_like or str, optional
+    linelist : str, array_like or list, optional
         Lamp line wavelengths (or a file with one wavelength per line,
-        first column).  Without one, wavelengths are not solved (logged).
-        Default None.
+        first column, optional strengths second), or a list of them, one
+        per arc lamp (e.g. ThAr and NeHgArXe) in any order: which list goes
+        with which lamp is found from the arcs (:mod:`prismatic.pipeline.arcs`).
+        Without one, wavelengths are not solved (logged).  Default None.
     overrides : dict, optional
         Frame name -> type, and/or ``{'gain': g, 'readnoise': r,
         'kind': 'fiber'|'slit', 'sky_fibers': [indices]}``.  Each replaces
@@ -426,13 +428,16 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
     # --- 4. setups -----------------------------------------------------------------
     setups = group_setups(types, feats, [im.shape for im in ims], log=log, names=names)
 
-    ref = None
+    refs = []
     if linelist is not None and solve_wavelength:
         from ..wavecal import ReferenceIndex, read_linelist
-        wl, ws = read_linelist(linelist)
-        ref = ReferenceIndex(wl, ws, nnear=12)
-        log.add('wavecal', 'linelist', '{:d} lines'.format(len(wl)),
-                evidence={'range': [float(wl.min()), float(wl.max())]})
+        for k, ll in enumerate(_linelists(linelist)):
+            wl, ws = read_linelist(ll)
+            refs.append(ReferenceIndex(wl, ws, nnear=12))
+            log.add('wavecal', 'linelist' if k == 0 else 'linelist{:d}'.format(k+1),
+                    '{:d} lines'.format(len(wl)),
+                    evidence={'range': [float(wl.min()), float(wl.max())],
+                              'source': ll if isinstance(ll, str) else 'array'})
     elif solve_wavelength:
         log.add('wavecal', 'linelist', 'none given: wavelengths not solved', source='default')
 
@@ -461,19 +466,33 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
         s['master_flat_err'] = ferr
         # arcs
         if s['arc']:
-            # arcs of different lamps are not combined: the lamp whose lines
-            # match the line list is used
-            arc_ids = _pick_arc_lamp(s['arc'], ims, feats, aps, ref, rn, gain, log, tag, names)
-            s['arc_used'] = arc_ids
-            arc = combine([ims[i] for i in arc_ids], method='median' if len(arc_ids) > 2 else 'mean')
-            aerr = _err(arc, rn, gain)/np.sqrt(len(arc_ids))
-            s['master_arc'] = arc
+            # arcs of different lamps are combined per lamp, never together
+            from .arcs import group_lamps, solve_lamps
+            groups = group_lamps(s['arc'], feats)
+            lamps = []
+            for g in groups:
+                arc = combine([ims[i] for i in g], method='median' if len(g) > 2 else 'mean')
+                lamps.append({'name': names[g[0]] + ('+{:d}'.format(len(g)-1) if len(g) > 1 else ''),
+                              'frames': [names[i] for i in g], 'image': arc,
+                              'err': _err(arc, rn, gain)/np.sqrt(len(g)),
+                              'lineness': float(np.mean([feats[i]['lineness'] for i in g]))})
             if s['kind'] == 'slit':
-                _measure_tilts(arc, aerr, aps, log, tag)
-            aex = extract(arc, aps, err=aerr, method='boxcar')
+                # tilts from the lamp with the cleanest (most line-like) spectrum
+                lt = max(lamps, key=lambda L: L['lineness'])
+                _measure_tilts(lt['image'], lt['err'], aps, log, tag)
+            for lamp in lamps:
+                lamp['aex'] = extract(lamp['image'], aps, err=lamp['err'], method='boxcar')
+            prim = int(np.argmax([L['lineness'] for L in lamps]))
+            if refs:
+                sols, info = solve_lamps(lamps, refs, aps, log=log, tag=tag)
+                s['solutions'] = sols
+                if info['primary'] is not None:
+                    prim = info['primary']
+            s['lamps'] = [{k: v for k, v in L.items() if k in ('name', 'frames')} for L in lamps]
+            s['arc_used'] = [names.index(n) for n in lamps[prim]['frames']]
+            s['master_arc'] = lamps[prim]['image']
+            aex = lamps[prim]['aex']
             s['arc_spectra'] = aex
-            if ref is not None:
-                s['solutions'] = _solve_all(aex, aps, ref, log, tag)
             try:
                 from ..wavecal import fit_lsf
                 s['lsf'] = fit_lsf(aex, log=log, name=tag)
@@ -666,151 +685,26 @@ def _measure_tilts(arc, aerr, aps, log, tag):
     aps.clear_cache()        # footprints change with the tilt
 
 
-def _pick_arc_lamp(arc_idx, ims, feats, aps, ref, rn, gain, log, tag, names):
-    """Choose which arcs to combine when a setup has arcs of different lamps.
-
-    Arcs are grouped by their spectra (correlation above 0.8 means the same
-    lamp).  With one group, or without a line list, all arcs are used.
-    Otherwise each group's combined arc is extracted and the aperture with
-    the most lines is solved blind against the line list; the group with a
-    reliable solution and the most matched lines wins.  Mixing lamps would
-    put lines that are not in the line list among the ones the blind solver
-    has to match.
+def _linelists(linelist):
+    """Normalize the `linelist` argument of :func:`reduce` to a list of line lists.
 
     Parameters
     ----------
-    arc_idx : list of int
-        Indices of the setup's arc frames.
-    ims : list of numpy.ndarray
-        The detrended images.
-    feats : list of dict
-        Classification features (``'spec'`` is used).
-    aps : ApertureSet
-        The apertures.
-    ref : ReferenceIndex or None
-        Index of the line list.
-    rn, gain : float
-        Read noise (ADU) and gain (e-/ADU).
-    log : DecisionLog
-        The log.
-    tag : str
-        Setup name.
-    names : list of str
-        Frame names.
+    linelist : str, array_like or list
+        A file name, an array of wavelengths, or a list of either (one per
+        lamp).
 
     Returns
     -------
-    list of int
-        The arc frames to combine.
+    list
+        The line lists (file names or arrays).
     """
-    from ..classify.frames import _corr
-    groups = []
-    for i in arc_idx:
-        for g in groups:
-            if _corr(feats[i]['spec'], feats[g[0]]['spec']) > 0.8:
-                g.append(i)
-                break
-        else:
-            groups.append([i])
-    if len(groups) == 1 or ref is None:
-        return list(arc_idx)
-    from ..wavecal import find_lines, solve_blind
-    scores = []
-    for g in groups:
-        arc = combine([ims[i] for i in g], method='median' if len(g) > 2 else 'mean')
-        aex = extract(arc, aps, err=_err(arc, rn, gain)/np.sqrt(len(g)), method='boxcar')
-        best = None
-        tabs = []
-        for sp in aex:
-            ok = np.isfinite(sp.flux)
-            tabs.append((sp, find_lines(np.where(ok, sp.flux, 0.0), err=np.where(ok, sp.err, np.inf),
-                                        x=sp.s)))
-        sp, t = max(tabs, key=lambda st: len(st[1]))
-        if len(t) >= 5:
-            best = solve_blind(t['x'], ref, flux=t['flux'], x_err=t['x_err'],
-                               domain=(0.0, float(np.nanmax(sp.s))))
-        rel = bool(best is not None and best.meta.get('reliable'))
-        nm = int(best.nmatch) if best is not None else 0
-        scores.append((rel, nm, -(best.meta.get('logp', 0.0) if best is not None else 0.0)))
-    k = max(range(len(groups)), key=lambda j: scores[j])
-    log.add('wavecal', tag, 'arc lamp: ' + ', '.join(names[i] for i in groups[k]),
-            evidence={'groups': [[names[i] for i in g] for g in groups],
-                      'reliable': [s_[0] for s_ in scores], 'nmatch': [s_[1] for s_ in scores]})
-    return groups[k]
-
-
-def _solve_all(aex, aps, ref, log, tag):
-    """Solve the apertures' wavelengths.
-
-    The aperture with the most arc lines is solved blind.  The others are
-    first transferred from the solved ones (up to the first three) by
-    cross-correlating their arc spectra (a small search, so fewer lines
-    suffice), and solved blind only if that fails.  Apertures with fewer
-    than 5 lines are skipped.  Each reliable solution is stored as the
-    aperture's ``wavelength``.
-
-    Parameters
-    ----------
-    aex : Extraction
-        The extracted arc spectra, one per aperture.
-    aps : ApertureSet
-        The apertures; reliable solutions are set on them.
-    ref : ReferenceIndex
-        Index of the line list.
-    log : DecisionLog
-        The log.
-    tag : str
-        Setup name for the log.
-
-    Returns
-    -------
-    dict
-        Aperture index -> wavelength solution, or None where none was
-        found.
-    """
-    from ..wavecal import find_lines, solve_blind, transfer_solution
-    lines = []
-    for sp in aex:
-        ok = np.isfinite(sp.flux)
-        t = find_lines(np.where(ok, sp.flux, 0.0), err=np.where(ok, sp.err, np.inf), x=sp.s)
-        lines.append(t)
-    order = list(np.argsort([-len(t) for t in lines]))
-    sols = {}
-    solved = []                       # (index, solution) of reliable apertures
-    for j in order:
-        t = lines[j]
-        ap = aps[j]
-        subj = '{:s}/ap{:d}'.format(tag, j)
-        if len(t) < 5:
-            log.warn('wavecal', subj, 'only {:d} arc lines'.format(len(t)))
-            sols[j] = None
-            continue
-        sol, method = None, None
-        for r, rsol in solved[:3]:
-            cand = transfer_solution(aex[r].s, aex[r].flux, rsol.function, aex[j].s, aex[j].flux,
-                                     t['x'], ref, (0.0, ap.length), x_err=t['x_err'])
-            if cand is not None and cand.meta.get('reliable') and \
-                    (sol is None or cand.meta['logp'] < sol.meta['logp']):
-                sol, method = cand, 'transfer from ap{:d}'.format(r)
-        if sol is None:
-            sol = solve_blind(t['x'], ref, flux=t['flux'], x_err=t['x_err'], domain=(0.0, ap.length))
-            method = 'blind'
-        sols[j] = sol
-        if sol is None:
-            log.warn('wavecal', subj, 'no solution')
-            continue
-        rel = bool(sol.meta.get('reliable'))
-        w0, w1 = float(sol(0.0)), float(sol(ap.length))
-        log.add('wavecal', subj, [w0, w1], confidence=1 - sol.meta.get('p_false', 1.0),
-                evidence={'method': method, 'nmatch': sol.nmatch, 'nlines': sol.nlines,
-                          'rms_pix': sol.rms_pix, 'p_false': sol.meta.get('p_false')})
-        if rel:
-            ap.wavelength = sol.function
-            solved.append((j, sol))
-        else:
-            log.warn('wavecal', subj, 'solution not reliable (p_false {:.2g})'.format(
-                sol.meta.get('p_false', 1.0)))
-    return sols
+    if isinstance(linelist, str):
+        return [linelist]
+    if isinstance(linelist, (list, tuple)) and len(linelist) and \
+            (isinstance(linelist[0], str) or np.ndim(linelist[0]) > 0):
+        return list(linelist)
+    return [linelist]
 
 
 def _extract_slits(im, err, aps, log, name):
