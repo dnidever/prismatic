@@ -653,7 +653,66 @@ def find_traces(work, axis='x', nbin=None, nsigma=5.0, rel=0.02, minfrac=0.1,
                           shape=shape)
         if refine:
             aps = refine_traces(image, aps, err=err, niter=1)
+    aps = _drop_duplicates(aps, spacing, shape)
     return aps
+
+
+def _drop_duplicates(aps, spacing, shape, frac=0.3):
+    """Remove traces that follow another trace (the same fiber found twice).
+
+    A fiber whose peaks break into two chains (for example at a gap between
+    detector amplifiers) gives two traces that the refinement pulls onto the
+    same fiber.  A trace whose median distance to another trace, over the
+    part where both exist, is below `frac` times the fiber spacing is
+    dropped; of the two, the one built from more peaks is kept.
+
+    Parameters
+    ----------
+    aps : ApertureSet
+        The traces.
+    spacing : float
+        Typical distance between neighboring fibers, in pixels.
+    shape : tuple of int
+        Image shape, for the returned set.
+    frac : float, optional
+        Duplicate threshold as a fraction of `spacing`.  Default 0.3.
+
+    Returns
+    -------
+    ApertureSet
+        The traces without duplicates, sorted and renumbered.
+    """
+    from scipy.spatial import cKDTree
+    n = len(aps)
+    if n < 2:
+        return aps
+    pts = [np.column_stack(ap.centerline.sample(0.5)[1:]) for ap in aps]
+    trees = [cKDTree(p) for p in pts]
+    npts = [ap.meta.get('npoints', 0) if getattr(ap, 'meta', None) else 0 for ap in aps]
+    drop = set()
+    for i in range(n):
+        for j in range(i+1, n):
+            if i in drop or j in drop:
+                continue
+            # only neighbors can be duplicates: a quick test on the ends first
+            d, _ = trees[j].query(pts[i][[0, len(pts[i])//2, -1]])
+            if np.min(d) > 2*spacing:
+                continue
+            d, _ = trees[j].query(pts[i])
+            # the part of trace i that runs alongside trace j
+            near = d < spacing
+            if near.sum() < 0.2*len(d):
+                continue
+            if np.median(d[near]) < frac*spacing:
+                drop.add(j if npts[i] >= npts[j] else i)
+    if not drop:
+        return aps
+    keep = [ap for k, ap in enumerate(aps) if k not in drop]
+    out = ApertureSet(keep, shape=shape)
+    out.sort()
+    for k, ap in enumerate(out):
+        ap.id = k
+    return out
 
 
 def _neighbor_distance(aps, i, s):

@@ -203,6 +203,9 @@ class Extraction:
         self.ivar = ivar
         self.method = method
         self.settings = settings
+        # design components (joint and optimal extractions), reusable by
+        # extract(components=...) for other frames with the same apertures
+        self.components = None
 
     def __len__(self):
         """Number of spectra.
@@ -367,7 +370,7 @@ def _as_apertureset(apertures, shape):
 def extract(image, apertures, err=None, ivar=None, mask=None, method='joint',
             ds=None, order=0, oversample=5, sky=False, skypad=0.0, sky_bkspace=1.0,
             sky_udeg=0, window=None, reject=None, nsigma=5.0, niter=3,
-            tile=128, margin=16, maxap=12):
+            tile=128, margin=16, maxap=12, components=None):
     """Extract spectra from an image.
 
     Parameters
@@ -423,6 +426,12 @@ def extract(image, apertures, err=None, ivar=None, mask=None, method='joint',
         Solver tile margin in samples.  Default is 16.
     maxap : int, optional
         Largest number of apertures solved together.  Default is 12.
+    components : list, optional
+        Design components from an earlier joint or optimal extraction with
+        the same apertures, image shape and settings (its
+        ``Extraction.components``).  They depend only on the apertures, so
+        reusing them skips the most expensive setup step when many frames
+        are extracted with the same apertures.  Default None (built here).
 
     Returns
     -------
@@ -456,15 +465,20 @@ def extract(image, apertures, err=None, ivar=None, mask=None, method='joint',
                        sky=sky, skypad=skypad, sky_bkspace=sky_bkspace,
                        sky_udeg=sky_udeg, tile=tile, margin=margin, maxap=maxap)
 
-    comps = []
-    lengths = {}
-    for i, ap in enumerate(aps):
-        lengths[i] = ap.length
-        comps.append(flux_component(ap, shape, index=i, ds=ds, order=order,
-                                    oversample=oversample))
-        if sky:
-            comps.append(sky_component(ap, shape, index=i, bkspace=sky_bkspace,
-                                       udeg=sky_udeg, pad=skypad))
+    lengths = {i: ap.length for i, ap in enumerate(aps)}
+    if components is not None:
+        comps = list(components)
+        nexp = len(aps)*(2 if sky else 1)
+        if len(comps) != nexp or any(c.aperture >= len(aps) for c in comps):
+            raise ValueError('components do not match the apertures and settings')
+    else:
+        comps = []
+        for i, ap in enumerate(aps):
+            comps.append(flux_component(ap, shape, index=i, ds=ds, order=order,
+                                        oversample=oversample))
+            if sky:
+                comps.append(sky_component(ap, shape, index=i, bkspace=sky_bkspace,
+                                           udeg=sky_udeg, pad=skypad))
 
     res = solve(im, ivar, comps, lengths, joint=(method == 'joint'), weighting='ivar',
                 tile=tile, margin=margin, maxap=maxap, reject=reject,
@@ -502,7 +516,9 @@ def extract(image, apertures, err=None, ivar=None, mask=None, method='joint',
                     sky_bkspace=sky_bkspace, sky_udeg=sky_udeg, reject=reject,
                     nsigma=nsigma, tile=tile, margin=margin, maxap=maxap,
                     ntiles=res['ntiles'])
-    return Extraction(spectra, model, im-model, rejected, ivar, method, settings)
+    out = Extraction(spectra, model, im-model, rejected, ivar, method, settings)
+    out.components = comps
+    return out
 
 
 def _window(ap, window):

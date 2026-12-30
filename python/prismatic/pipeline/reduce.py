@@ -486,6 +486,9 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
             from ..calib import fiber_throughput
             fex = extract(flat, aps, err=ferr, method='joint')
             s['flat_spectra'] = fex
+            # the design depends only on the apertures: reuse it for every
+            # science frame of the setup
+            s['components'] = fex.components
             s['throughput'] = fiber_throughput(fex)
             log.add('flat', tag, 'fiber throughputs',
                     evidence={'median': [float(np.nanmedian(x)) for x in s['throughput']]})
@@ -497,11 +500,14 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
                 if s['kind'] == 'slit':
                     ex = _extract_slits(im, err, aps, log, names[i])
                 else:
-                    ex = extract(im, aps, err=err, method='joint')
+                    comps = s.get('components') if im.shape == flat.shape else None
+                    ex = extract(im, aps, err=err, method='joint', components=comps)
                     # second pass with errors from the model: errors from the
                     # data weight low pixels up and bias faint fluxes low
                     model = ex.model + np.where(ex.model != 0, 0.0, np.median(im))
-                    ex = extract(im, aps, err=_err(model, rn, gain), method='joint')
+                    ex = extract(im, aps, err=_err(model, rn, gain), method='joint',
+                                 components=ex.components)
+                    s['components'] = ex.components
                 R.spectra[names[i]] = ex
                 log.add('extract', names[i], ex.method,
                         evidence={'napertures': len(ex), 'rejected_pixels': int(ex.rejected.sum())})
