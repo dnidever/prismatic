@@ -42,20 +42,13 @@ class SpectrumPSF():
         mode : str, optional
            The PSF mode.  Only "optimal" is supported.  Default is "optimal".
 
-        Returns
-        -------
-        None
-           An unsupported mode makes the code return a ``ValueError`` instance
-           instead of raising it (see Notes).
-
-        Notes
-        -----
-        For an unsupported `mode` the code returns (not raises) a ValueError
-        object, which makes Python raise a TypeError because ``__init__``
-        must return None.
+        Raises
+        ------
+        ValueError
+           If `mode` is not supported.
         """
         if mode not in ['optimal']:
-            return ValueError('mode '+str(mode)+' not supported')
+            raise ValueError('mode '+str(mode)+' not supported')
         self.mode = mode
         self._tracepars = None
         

@@ -40,6 +40,38 @@ def _density(sp):
     return sp.flux/w, sp.ivar*w**2
 
 
+def _interp_any(x, xp, fp):
+    """Linear interpolation that works for increasing or decreasing `xp`.
+
+    :func:`numpy.interp` needs increasing sample positions and silently
+    returns wrong values otherwise, which happens for a fiber whose
+    wavelength falls along the trace.  Non-finite samples are dropped and
+    the samples are sorted first.
+
+    Parameters
+    ----------
+    x : array_like
+        Positions to interpolate to.
+    xp : array_like
+        Sample positions, in any order.
+    fp : array_like
+        Sample values, same shape as `xp`.
+
+    Returns
+    -------
+    f : ndarray
+        Interpolated values at `x`; NaN outside the range of the finite
+        samples, or everywhere if there are fewer than 2 of them.
+    """
+    xp = np.asarray(xp, float)
+    fp = np.asarray(fp, float)
+    ok = np.isfinite(xp) & np.isfinite(fp)
+    if ok.sum() < 2:
+        return np.full(np.shape(x), np.nan)
+    o = np.argsort(xp[ok])
+    return np.interp(x, xp[ok][o], fp[ok][o], left=np.nan, right=np.nan)
+
+
 def fiber_throughput(flat_spectra, smooth=51):
     """Relative throughput t_i(s) of each fiber (median 1 over fibers).
 
@@ -74,12 +106,9 @@ def fiber_throughput(flat_spectra, smooth=51):
         dens.append(d)
         waves.append(sp.wave if sp.wave is not None else sp.s)
     # common reference: median over fibers at the same wavelength (or s)
-    lo = max(np.nanmin(w) for w in waves)
-    hi = min(np.nanmax(w) for w in waves)
     out = []
     for d, w in zip(dens, waves):
-        others = [np.interp(w, w2[np.isfinite(d2)], d2[np.isfinite(d2)], left=np.nan, right=np.nan)
-                  for d2, w2 in zip(dens, waves)]
+        others = [_interp_any(w, w2, d2) for d2, w2 in zip(dens, waves)]
         ref = np.nanmedian(np.array(others), axis=0)
         with np.errstate(divide='ignore', invalid='ignore'):
             r = d/ref

@@ -539,8 +539,8 @@ def extract_psf(im,psf,err=None,skyfit=True):
         
         return flux,fluxerr
 
-def extractcol(im,err,psf):
-    # Optimal extraction of a single column
+def optimalcol(im,err,psf):
+    # Optimal extraction of a single column (renamed from a duplicate 'extractcol')
     """Optimal extraction of a single column.
 
     Parameters
@@ -612,7 +612,7 @@ def findworstcolpix(im,err,psf):
     for j in range(n):
         ind = gd.copy()
         ind = np.delete(ind,j)
-        tflx,tflxerr = extractcol(im[ind],err[ind],psf[ind])
+        tflx,tflxerr = optimalcol(im[ind],err[ind],psf[ind])
         fluxarr[j] = tflx
         fluxerrarr[j] = tflxerr
         rchi1 = np.sum((im[ind]-tflx*psf[ind])**2/err[ind]**2)/(n-1)

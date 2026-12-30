@@ -385,6 +385,15 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
         h = header_types[i]
         if h is not None:
             evid[i]['header'] = h
+        # a user override always wins, whatever the pixels or the header say
+        if names[i] in overrides:
+            if log is not None:
+                log.add('classify', names[i], overrides[names[i]], confidence=1.0,
+                        evidence={'auto': types[i], 'header': h}, source='override')
+            types[i] = overrides[names[i]]
+            conf[i] = 1.0
+            continue
+        if h is not None:
             same = (h == types[i]) or ({h, types[i]} <= {'science', 'standard'})
             if same:
                 conf[i] = min(0.99, conf[i] + 0.05)
@@ -399,13 +408,6 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
             elif log is not None:
                 log.warn('classify', names[i], 'header says {:s} but the pixels say {:s} '
                          '({:.0%}); pixels used'.format(h, types[i], conf[i]), evidence=evid[i])
-        if names[i] in overrides:
-            if log is not None:
-                log.add('classify', names[i], overrides[names[i]], confidence=1.0,
-                        evidence={'auto': types[i]}, source='override')
-            types[i] = overrides[names[i]]
-            conf[i] = 1.0
-            continue
         if log is not None:
             log.add('classify', names[i], types[i], confidence=conf[i], evidence=evid[i], source=src)
     return types, [float(c) for c in conf], feats, axis

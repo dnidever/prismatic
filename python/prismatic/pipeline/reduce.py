@@ -171,7 +171,7 @@ class Reduction:
                                overwrite=overwrite)
         for name, sps in self.calibrated.items():
             from astropy.io import fits
-            base = os.path.splitext(os.path.basename(name))[0]
+            base = _frame_base(name)
             hl = [fits.PrimaryHDU()]
             for sp in sps:
                 tb = sp.to_table()
@@ -183,9 +183,7 @@ class Reduction:
             fits.HDUList(hl).writeto(os.path.join(outdir, 'skysub_' + base + '.fits'),
                                      overwrite=overwrite)
         for name, ex in self.spectra.items():
-            base = os.path.splitext(os.path.basename(name))[0]
-            if base.endswith('.fits'):
-                base = base[:-5]
+            base = _frame_base(name)
             ex.write(os.path.join(outdir, 'spec_' + base + '.fits'), overwrite=overwrite)
 
 
@@ -231,8 +229,9 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
     solve_wavelength : bool, optional
         Solve the wavelengths when a line list is given.  Default True.
     max_overscan_frames : int, optional
-        Number of frames, longest exposures first, used with the brightest
-        frame to find the overscan.  Default 12.
+        Number of frames, longest exposures first (brightest first if no
+        frame has an exposure time), used with the brightest frame to find
+        the overscan.  Default 12.
     verbose : bool, optional
         Print the summary at the end.  Default False.
 
@@ -266,9 +265,12 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
     # --- 1. overscan -------------------------------------------------------
     p99 = [np.percentile(f.data[::4, ::4], 99) for f in frames]
     bright = frames[int(np.argmax(p99))]
-    others = [frames[i].data for i in np.argsort([-(f.exptime or 0) for f in frames])[:max_overscan_frames]]
     if all(f.exptime is None for f in frames):
-        others = [f.data for f in frames[:max(max_overscan_frames, 30)]]
+        # no exposure times: take the brightest frames instead of the longest
+        order = np.argsort([-p for p in p99])
+    else:
+        order = np.argsort([-(f.exptime or 0) for f in frames])
+    others = [frames[i].data for i in order[:max_overscan_frames]]
     sec = find_overscan(bright.data, others=[o for o in others if o.shape == bright.shape])
     log.add('detector', 'overscan', [list(map(list, [(ax, sl.start, sl.stop)])) for ax, sl in sec['overscan']],
             evidence={'data': [[sec['data'][0].start, sec['data'][0].stop],
@@ -479,6 +481,33 @@ def _dark_model(rate, rn, exptimes, size=15, nsig=5.0):
     return np.where(hot, rate, smooth), int(hot.sum())
 
 
+def _frame_base(name):
+    """Output name stem of a raw frame: its file name without extensions.
+
+    Strips a compression suffix (``.gz``, ``.fz``, ``.bz2``) and then
+    ``.fits``/``.fit``/``.fts``, so ``obj1.fits.gz`` gives ``obj1``.
+
+    Parameters
+    ----------
+    name : str
+        Path or file name of the frame.
+
+    Returns
+    -------
+    base : str
+        The stem used for ``skysub_<base>.fits`` and ``spec_<base>.fits``.
+    """
+    base = os.path.basename(str(name))
+    for ext in ('.gz', '.fz', '.bz2'):
+        if base.lower().endswith(ext):
+            base = base[:-len(ext)]
+            break
+    for ext in ('.fits', '.fit', '.fts'):
+        if base.lower().endswith(ext):
+            return base[:-len(ext)]
+    return os.path.splitext(base)[0]
+
+
 def _measure_tilts(arc, aerr, aps, log, tag):
     """Measure the line tilt of each slit from the arc and store it.
 
@@ -508,7 +537,7 @@ def _measure_tilts(arc, aerr, aps, log, tag):
                               'theta_mid': float(res['tilt'](ap.length/2))})
         except Exception as e:
             log.warn('tilt', '{:s}/ap{:d}'.format(tag, j), 'tilt not measured: {}'.format(e))
-    aps._cache = {}          # footprints change with the tilt
+    aps.clear_cache()        # footprints change with the tilt
 
 
 def _solve_all(aex, aps, ref, log, tag):

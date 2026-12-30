@@ -273,7 +273,7 @@ def simulate_night(outdir, kind='fiber', shape=(256, 1024), naper=8, seed=0,
 
     plan = ([('bias', 0.0)]*nbias + [('dark', 300.0)]*ndark + [('flat', 8.0)]*nflat +
             [('arc', 4.0)]*narc + [('science', 900.0)]*nsci + [('standard', 30.0)]*nstd)
-    # an observing order: calibrations, then science interleaved with a standard
+    # observing order: calibrations, then the science frames, then the standards
     order = list(range(len(plan)))
     files, types = [], []
     t0 = 60000.0

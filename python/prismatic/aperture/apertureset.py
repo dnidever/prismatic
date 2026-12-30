@@ -104,9 +104,37 @@ class ApertureSet:
             if isinstance(item, slice):
                 aps = self.apertures[item]
             else:
-                aps = [self.apertures[i] for i in item]
+                arr = np.asarray(item)
+                if arr.dtype == bool:
+                    # a boolean mask, one entry per aperture
+                    if arr.size != len(self.apertures):
+                        raise IndexError('boolean mask has {:d} entries for {:d} apertures'.format(
+                            arr.size, len(self.apertures)))
+                    arr = np.nonzero(arr)[0]
+                aps = [self.apertures[int(i)] for i in arr]
             return ApertureSet(aps, shape=self.shape, meta=self.meta)
         return self.apertures[item]
+
+    def _ids(self):
+        """Identity of the aperture objects in the set, for the cache keys.
+
+        Returns
+        -------
+        tuple of int
+           ``id`` of each aperture, in order.  Replacing an aperture with
+           another object changes this; changing an aperture in place does
+           not (see :meth:`clear_cache`).
+        """
+        return tuple(id(ap) for ap in self.apertures)
+
+    def clear_cache(self):
+        """Forget the cached footprints and pixel map.
+
+        Call this after changing an aperture in place (for example its tilt,
+        edges or centerline), since the cache cannot see such changes.
+        Adding, removing, replacing or sorting apertures needs no call.
+        """
+        self._cache = {}
 
     def append(self, ap):
         """Add an aperture at the end.
@@ -194,7 +222,7 @@ class ApertureSet:
            One :class:`~prismatic.aperture.Footprint` per aperture.
         """
         shape = self._shape(shape)
-        key = ('fp', shape, float(pad))
+        key = ('fp', shape, float(pad), self._ids())
         if key not in self._cache:
             self._cache[key] = [ap.footprint(shape, pad=pad) for ap in self.apertures]
         return self._cache[key]
@@ -217,7 +245,7 @@ class ApertureSet:
         who : ndarray of int
            Position in the set of the aperture for each entry of `idx`.
         """
-        key = ('map', shape, float(pad))
+        key = ('map', shape, float(pad), self._ids())
         if key not in self._cache:
             fps = self.footprints(shape, pad)
             idx = np.concatenate([fp.index for fp in fps]) if fps else np.zeros(0, int)
@@ -418,7 +446,7 @@ class ApertureSet:
         """
         import os
         if os.path.exists(filename) and not overwrite:
-            raise FileExistsError(filename + ' exists (use overwrite=True)')
+            raise FileExistsError(str(filename) + ' exists (use overwrite=True)')
         if str(filename).endswith('.json'):
             with open(filename, 'w') as f:
                 json.dump(self.to_dict(), f)

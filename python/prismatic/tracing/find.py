@@ -778,7 +778,7 @@ def refine_traces(image, aps, err=None, chunk=25.0, niter=2, maxdeg=3):
                     m = (a0 + a1*ds_)*np.exp(-0.5*((u-c)/sig)**2)/(np.sqrt(2*np.pi)*sig) + b
                     return (v - m)*sw
 
-                p0 = [tot/max(np.ptp(fp.s[sel]), 1.0), 0.0, 0.0, s0, np.percentile(v, 5)*0]
+                p0 = [tot/max(np.ptp(fp.s[sel]), 1.0), 0.0, 0.0, s0, 0.0]
                 try:
                     r = least_squares(resid, p0, bounds=([-np.inf, -np.inf, -hw/2, 0.2, -np.inf],
                                                          [np.inf, np.inf, hw/2, 3*hw, np.inf]),
@@ -800,7 +800,13 @@ def refine_traces(image, aps, err=None, chunk=25.0, niter=2, maxdeg=3):
                 kc = np.polyfit(ss[good], cs[good], min(3, good.sum()-1))
                 rc = cs - np.polyval(kc, ss)
                 mad = 1.4826*np.median(np.abs(rc[good])) + 1e-3
-                good = np.abs(rc) < 5*mad
+                newgood = np.abs(rc) < 5*mad
+                # stop if clipping would leave too few chunks or changes nothing
+                if newgood.sum() < 3 or np.array_equal(newgood, good):
+                    break
+                good = newgood
+            # final fit to exactly the chunks that are kept
+            kc = np.polyfit(ss[good], cs[good], min(3, good.sum()-1))
             x0, y0 = ap.centerline(ss[good])
             nx_, ny_ = ap.centerline.normal(ss[good])
             px, py = x0 + cs[good]*nx_, y0 + cs[good]*ny_
@@ -825,7 +831,13 @@ def refine_traces(image, aps, err=None, chunk=25.0, niter=2, maxdeg=3):
                                         domain=[0.0, cl.length])
                 rw = wg - sf(snew)
                 mad = 1.4826*np.median(np.abs(rw[okw])) + 1e-3
-                okw = np.abs(rw) < 5*mad
+                newok = np.abs(rw) < 5*mad
+                if newok.sum() < deg + 2 or np.array_equal(newok, okw):
+                    break
+                okw = newok
+            # final fit to exactly the widths that are kept
+            sf = SmoothFunction.fit(snew[okw], wg[okw], kind='poly', deg=deg,
+                                    domain=[0.0, cl.length])
             meta = dict(ap.meta)
             meta['refined'] = True
             t = Trace(cl, sigma=sf, kind=ap.kind, id=ap.id, meta=meta)

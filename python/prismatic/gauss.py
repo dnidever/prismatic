@@ -519,8 +519,10 @@ def gparsamppoly(usq,y):
     # Use initial centroid and sigma estimate to get Amplitude and offset
     fact = f[0] + f[1]*usq + f[2]*usq**2  + f[3]*usq**3  + f[4]*usq**4
     mnfact = np.mean(fact)
-    amp = (np.sum(fact*y)-mnfact*mny)/(np.sum(fact**2)-mnfact**2)
-    offset = amp*mnfact-mny
+    # linear least squares for y = offset + amp*fact
+    n = len(y)
+    amp = (np.sum(fact*y)-n*mnfact*mny)/(np.sum(fact**2)-n*mnfact**2)
+    offset = mny-amp*mnfact
     
     return amp,offset
 
@@ -1091,8 +1093,10 @@ def gparspoly(u,y):
     # Use initial centroid and sigma estimate to get Amplitude and offset
     fact = f[0] + f[1]*usq + f[2]*usq**2  + f[3]*usq**3  + f[4]*usq**4
     mnfact = np.mean(fact)
-    amp = (np.sum(fact*y)-mnfact*mny)/(np.sum(fact**2)-mnfact**2)
-    offset = amp*mnfact-mny
+    # linear least squares for y = offset + amp*fact
+    n = len(y)
+    amp = (np.sum(fact*y)-n*mnfact*mny)/(np.sum(fact**2)-n*mnfact**2)
+    offset = mny-amp*mnfact
     
     return amp,offset
 

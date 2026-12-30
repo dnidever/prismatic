@@ -553,11 +553,10 @@ def _select_lines(flux, err, lines, nmax=60, snrmin=20.0, iso=3.0):
 
     Notes
     -----
-    If `lines` is None or empty, an empty list is returned instead of the
-    ``(selected, fwhm)`` tuple.
+    If `lines` is None or empty, ``selected`` is empty and ``fwhm`` is NaN.
     """
     if lines is None or len(lines) == 0:
-        return []
+        return [], np.nan
     px = np.asarray(lines['pixel'] if 'pixel' in lines.colnames else lines['x'], float)
     fw = float(lines.meta.get('fwhm', np.median(lines['fwhm'])))
     snr = np.asarray(lines['snr'], float)
@@ -811,22 +810,25 @@ def fit_lsf(spectra, err=None, lines=None, horder='auto', deg_s=2, deg_a=None, s
             errs[k] = np.sqrt(s0**2 + np.clip(q, 0, None)/max(gain, 1e-12))
         # bound the work for many apertures: ~400 lines in all
         nper = nmax if naper == 1 else max(8, min(nmax, 400//naper))
-        out = _select_lines(f, errs[k], lines[k], nmax=nper, snrmin=snrmin)
-        if out:
-            sl, fw = out
-            sel.extend([(k, x0, snr, fw) for x0, snr in sl])
+        sl, fw = _select_lines(f, errs[k], lines[k], nmax=nper, snrmin=snrmin)
+        sel.extend([(k, x0, snr, fw) for x0, snr in sl])
     if deg_a is None:
         deg_a = 0 if naper < 4 else (1 if naper < 20 else 2)
-    if len(sel) < 3:
-        # too few lines: a constant Gaussian from the measured widths
+    def constant_gaussian(nused):
+        """Constant Gaussian LSF from the measured line widths, with a warning."""
         fws = [float(t.meta.get('fwhm', np.nan)) for t in lines if t is not None and len(t)]
-        sig = (np.nanmedian(fws) if fws else 2.5)/2.3548
+        fws = [f for f in fws if np.isfinite(f)]
+        sig = (np.median(fws) if fws else 2.5)/2.3548
         lsf = GaussHermiteLSF(0, {'sigma': np.array([[sig]]), 'h1': np.array([[0.0]])}, npix, naper,
-                              meta={'nlines': len(sel), 'note': 'too few lines: constant Gaussian',
+                              meta={'nlines': int(nused), 'note': 'too few lines: constant Gaussian',
                                     'fwhm_median': float(2.3548*sig)})
         if log is not None:
-            log.warn('lsf', name, 'only {:d} usable arc lines: constant Gaussian LSF'.format(len(sel)))
+            log.warn('lsf', name, 'only {:d} usable arc lines: constant Gaussian LSF'.format(int(nused)))
         return lsf
+
+    if len(sel) < 3:
+        # too few lines: a constant Gaussian from the measured widths
+        return constant_gaussian(len(sel))
 
     # choose the Hermite order by BIC on a subset of lines
     cands = [0, 4, 6] if horder == 'auto' else [int(horder)]
@@ -866,11 +868,16 @@ def fit_lsf(spectra, err=None, lines=None, horder='auto', deg_s=2, deg_a=None, s
             continue
         p, pe, chi2, npt = r
         rows.append([k, x0, chi2/max(npt - len(p), 1)] + list(p[3:]) + list(pe[3:]))
+    if len(rows) < 3:
+        # the per-line fits failed for nearly every line
+        return constant_gaussian(len(rows))
     rows = np.array(rows)
     # lines the profile cannot fit (unresolved blends, cosmic rays, edges)
     c2 = rows[:, 2]
     rows = rows[c2 < max(3*np.median(c2), 2.0)]
     nl = rows.shape[0]
+    if nl < 3:
+        return constant_gaussian(nl)
     npar = 1 + len(orders)
     t = 2*rows[:, 1]/max(npix - 1, 1) - 1
     a = np.zeros(nl) if naper < 2 else 2*rows[:, 0]/(naper - 1) - 1

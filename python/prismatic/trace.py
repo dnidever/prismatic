@@ -279,13 +279,13 @@ def tracematch(xmed,medim,smedim,peaks,pmask,xpind,ypind,xindex,
                     if verbose: print(' Trace '+str(j)+' Y='+str(ymatch)+' matched')
                 else:
                     # Lost
-                    if itrace['lost']:
+                    if not itrace['lost']:
                         itrace['lost'] = True
                         if verbose: print(' Trace '+str(j)+' LOST')
             # Lost, separation too large
             else:
                 # Lost
-                if itrace['lost']:
+                if not itrace['lost']:
                     itrace['lost'] = True
                     if verbose: print(' Trace '+str(j)+' LOST')        
         # Add new traces
@@ -2730,13 +2730,13 @@ def _trace_legacy(im,nbin=50,minsigheight=3,minheight=None,hratio2=0.97,
                     if verbose: print(' Trace '+str(j)+' Y='+str(ymatch)+' matched')
                 else:
                     # Lost
-                    if itrace['lost']:
+                    if not itrace['lost']:
                         itrace['lost'] = True
                         if verbose: print(' Trace '+str(j)+' LOST')
             # Lost, separation too large
             else:
                 # Lost
-                if itrace['lost']:
+                if not itrace['lost']:
                     itrace['lost'] = True
                     if verbose: print(' Trace '+str(j)+' LOST')        
         # Add new traces

@@ -161,6 +161,11 @@ def measure_tilt(image, aperture, err=None, ivar=None, strip=3.0, nsigma=10.0,
             if new.sum() < min_strips or np.array_equal(new, good):
                 break
             good = new
+        # final fit to exactly the strips that are kept
+        A = np.vstack([np.ones(good.sum()), us[good]]).T
+        Aw = A*np.sqrt(w[good])[:, None]
+        c, *_ = np.linalg.lstsq(Aw, ss[good]*np.sqrt(w[good]), rcond=None)
+        r = ss - (c[0] + c[1]*us)
         cov = np.linalg.inv(Aw.T @ Aw)
         chi2 = np.sum(w[good]*r[good]**2)/max(good.sum()-2, 1)
         serr = np.sqrt(cov[1, 1]*max(chi2, 1.0))
@@ -183,6 +188,9 @@ def measure_tilt(image, aperture, err=None, ivar=None, strip=3.0, nsigma=10.0,
         if new.sum() < d+2 or np.array_equal(new, good):
             break
         good = new
+    # final fit to exactly the lines that are kept
+    mfun = SmoothFunction.fit(s_l[good], m_l[good], kind='poly', deg=d,
+                              weights=np.sqrt(w[good]), domain=(0.0, L))
 
     # tilt angle theta(s)
     sg = np.linspace(0, L, 64)
