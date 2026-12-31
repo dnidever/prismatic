@@ -138,7 +138,9 @@ def solve_arc(flux, linelist, err=None, x=None, deg=4, wave_range=None, disp_ran
     lines = find_lines(flux, err=err, x=x, nsigma=nsigma)
     if len(lines) < 5:
         return None
+    from .lines import line_width_x
     sol = solve_blind(lines['x'], ref, flux=lines['flux'], x_err=lines['x_err'],
+                      fwhm=line_width_x(lines),
                       domain=(float(x[0]), float(x[-1])), deg=deg,
                       wave_range=wave_range, disp_range=disp_range, verbose=verbose)
     if sol is None:

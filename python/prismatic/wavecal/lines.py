@@ -486,3 +486,32 @@ def find_lines(flux, err=None, x=None, nsigma=5.0, fwhm=None, maxlines=None,
     bright = snr >= np.median(snr)
     t.meta['fwhm'] = float(np.median(np.asarray(t['fwhm'])[bright])) if len(t) else fwhm
     return t
+
+
+def line_width_x(lines):
+    """Typical FWHM of detected lines in the units of their ``x`` column.
+
+    Parameters
+    ----------
+    lines : astropy.table.Table
+        Output of :func:`find_lines` (``meta['fwhm']`` in samples, columns
+        ``pixel`` and ``x``).
+
+    Returns
+    -------
+    fwhm : float or None
+        ``meta['fwhm']`` times the median |dx/dpixel| (from the lines'
+        positions), or None if it cannot be measured.
+    """
+    fw = lines.meta.get('fwhm') if hasattr(lines, 'meta') else None
+    if fw is None or not np.isfinite(fw) or fw <= 0 or len(lines) < 2:
+        return None
+    if 'pixel' not in lines.colnames:
+        return float(fw)
+    p = np.asarray(lines['pixel'], float)
+    x = np.asarray(lines['x'], float)
+    if np.ptp(p) <= 0:
+        return float(fw)
+    scale = abs(np.polyfit(p, x, 1)[0])
+    return float(fw*scale) if scale > 0 else None
+

@@ -41,6 +41,7 @@ from the solved ones and refined on its own lines.
 import numpy as np
 
 from ..wavecal import find_lines, solve_blind, transfer_solution
+from ..wavecal.lines import line_width_x
 from ..wavecal.match import refine_solution, WavelengthSolution, _fit_best_degree
 
 
@@ -318,7 +319,7 @@ def find_seeds(lamps, refs, aps, nseed=5, log=None, tag=''):
             for j in cand:
                 t = lamp['lines'][j]
                 sol = solve_blind(t['x'], ref, flux=t['flux'], x_err=t['x_err'],
-                                  domain=(0.0, aps[j].length))
+                                  domain=(0.0, aps[j].length), fwhm=line_width_x(t))
                 if sol is not None:
                     sols.append((j, sol))
             if not sols:
@@ -1168,7 +1169,7 @@ def solve_lamps(lamps, refs, aps, log=None, tag='', nseed=5, echelle=False):
                     best = cand
         if (best is None or not best.meta.get('reliable')) and len(t) >= 5:
             cand = solve_blind(t['x'], ref0, flux=t['flux'], x_err=t['x_err'],
-                               domain=(0.0, ap.length))
+                               domain=(0.0, ap.length), fwhm=line_width_x(t))
             if cand is not None and (best is None or _logpf(cand) < _logpf(best)):
                 cand.meta['method'] = 'blind'
                 best = cand

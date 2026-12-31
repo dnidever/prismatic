@@ -414,7 +414,8 @@ def _hypotheses(xdet, index, nnear, tol, flip):
 
 def solve_blind(x, ref, flux=None, x_err=None, domain=None, deg=4, nnear=6, tol=0.006,
                 window=0.12, tol_pix=None, maxdet=60, ntry=40, wave_range=None,
-                disp_range=None, verbose=False):
+                disp_range=None, verbose=False, fwhm=None, levels='auto',
+                reldisp_range=None):
     """Find the wavelength solution of detected lines with no prior.
 
     Parameters
@@ -451,6 +452,17 @@ def solve_blind(x, ref, flux=None, x_err=None, domain=None, deg=4, nnear=6, tol=
         (min, max) prior on the absolute dispersion.
     verbose : bool, optional
         Print progress.  Default is False.
+    fwhm : float, optional
+        Measured FWHM of the detected lines, in units of `x`.  With it and a
+        line list with strengths, the search runs at several resolution
+        levels (:func:`~prismatic.wavecal.multires.solve_blind_multires`).
+    levels : 'auto', sequence of float or None, optional
+        Resolving powers of those levels: 'auto' (the default) uses
+        :data:`~prismatic.wavecal.multires.LEVELS`; None searches the list
+        as given only.
+    reldisp_range : tuple of float, optional
+        (min, max) prior on the relative dispersion |dlambda/dx| / lambda at
+        the hypothesis (used by the resolution levels).
 
     Returns
     -------
@@ -461,6 +473,14 @@ def solve_blind(x, ref, flux=None, x_err=None, domain=None, deg=4, nnear=6, tol=
     """
     if not isinstance(ref, ReferenceIndex):
         ref = ReferenceIndex(ref)
+    if (levels is not None and fwhm is not None and np.isfinite(fwhm) and fwhm > 0
+            and ref.strength is not None):
+        from .multires import solve_blind_multires, LEVELS
+        return solve_blind_multires(x, ref, float(fwhm), flux=flux, x_err=x_err, domain=domain,
+                                    deg=deg, levels=LEVELS if levels == 'auto' else levels,
+                                    verbose=verbose, nnear=nnear, tol=tol, window=window,
+                                    tol_pix=tol_pix, maxdet=maxdet, ntry=ntry,
+                                    wave_range=wave_range, disp_range=disp_range)
     x = np.asarray(x, float)
     order = np.argsort(x)
     x = x[order]
@@ -497,6 +517,10 @@ def solve_blind(x, ref, flux=None, x_err=None, domain=None, deg=4, nnear=6, tol=
         keep &= (hi > wave_range[0]) & (lo < wave_range[1])
     if disp_range is not None:
         keep &= (np.abs(a) >= disp_range[0]) & (np.abs(a) <= disp_range[1])
+    if reldisp_range is not None:
+        lc = a*xc + b
+        rel = np.abs(a)/np.where(lc > 0, lc, np.inf)
+        keep &= (lc > 0) & (rel >= reldisp_range[0]) & (rel <= reldisp_range[1])
     a, b, xc = a[keep], b[keep], xc[keep]
     if a.size == 0:
         return None
@@ -622,6 +646,10 @@ def _significance(sol, nlines, rw, domain, tol_pix, nhyp, threshold=1e-3, tuned=
     nseed = 4 + nextra
     k = max(sol.nmatch, sol.meta.get('nmatch_all', 0)) - nseed
     n = max(n - nseed, 1)
+    # matches can not outnumber the lines that could match (those predicted
+    # inside the list's range); without this cap a wrong solution that puts
+    # most lines outside the list got logp = -inf, i.e. p_false = 0
+    k = min(k, n)
     logp = float(binom.logsf(k-1, n, p1)) if k > 0 else 0.0
     sol.meta['p_line'] = p1
     sol.meta['logp'] = logp
@@ -966,9 +994,8 @@ def refine_solution(x, ref, guess, domain, deg=4, tol_pix=None, x_err=None, tol_
     sol : WavelengthSolution or None
         The solution (``meta['method'] = 'guess'``), or None if it fails.
     """
-    if not isinstance(ref, ReferenceIndex):
-        ref = ReferenceIndex(ref)
-    rw = ref.wave
+    # only the wavelengths are needed (no pattern index)
+    rw = ref.wave if isinstance(ref, ReferenceIndex) else np.sort(np.asarray(ref, float))
     x = np.sort(np.asarray(x, float))
     if tol_pix is None:
         tol_pix = 0.3

@@ -95,6 +95,47 @@ term when :math:`np \ge 1`, proportionally fewer for a sparse list. Without this
 step, two wrong blind ThAr solutions of a real M2FS night passed with
 ``p_false`` of :math:`10^{-4}` and :math:`10^{-6}`.
 
+Resolution levels
+-----------------
+
+A laboratory list, such as Fourier-transform measurements of a ThAr lamp, is far
+sharper and denser than what a medium-resolution spectrograph sees. Lines closer
+than the instrument's line width merge into one feature, with its center between
+the laboratory wavelengths, and most listed lines are too faint to detect.
+Matched against the raw list, the true solution does not stand out from chance
+alignments. When the list has strengths, the search therefore also runs at a
+ladder of resolving powers, R = 250 to 64,000, a factor 2 apart
+(:mod:`prismatic.wavecal.multires`):
+
+* At each R the list becomes a synthetic arc (Gaussian lines of FWHM λ/R). Its
+  peaks are the features a spectrograph at that resolution measures, with their
+  blended centers and summed strengths.
+* Only the brightest features are kept: in every 30 resolution elements, about
+  three times as many as there are bright detected lines per 30 line widths. Both
+  sides of the match then hold mostly the same lines.
+* The measured line width ties the level to the dispersion. At resolving power
+  R, a line of FWHM *w* (in pixels) means :math:`|d\lambda/dx|/\lambda = 1/(R w)`.
+  Each level keeps only hypotheses within a factor 1.6 of that, and its final
+  solution must have that resolution along the whole aperture, within a factor
+  2. A wrong solution grown by bending the polynomial drifts away from it.
+* Matches are counted within 0.15 of the line width.
+* The best solution of a level is refined on all of that level's features. Its
+  significance is counted as for a blind solve, because the refit tunes the
+  polynomial to that denser list.
+* The raw list is one more level, tried first. A decisive result there (``p_false``
+  below :math:`10^{-12}`) ends the search, so sparse lists cost what they did
+  before. Every ``p_false`` is multiplied by the number of levels.
+
+On synthetic arcs from a 3000-line list (strengths over 3.5 dex, a 0.3 dex
+lamp-to-list scatter, 30% of the lines missing, 15 unlisted lines; three arcs at
+each of R = 1500, 3000, 5000, 10,000 and 20,000), the raw list solves 1 of 15.
+The levels solve 11: 2, 3, 3 and 2 of 3 at R = 3000 to 20,000, to 0.004–0.06 px
+(one at 0.45 px). None of the wrong solutions is marked reliable. The very
+blended R = 1500 arcs (three to four lines per resolution element) are still out
+of reach. On FIRE orders, lists with every wavelength scaled by 0.7–1.4 gave no
+false alarms in 56 trials (smallest p_false 0.4). A list without strengths, or
+a detection with no measured line width, runs the raw search only.
+
 Transfer between apertures
 --------------------------
 
