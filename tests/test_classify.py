@@ -75,3 +75,21 @@ def test_echelle_flats_are_flats_without_headers():
                                         names=['f1', 'f2', 's1'], rn=5.0)
     assert types[:2] == ['flat', 'flat']
     assert types[2] == 'standard'
+
+
+def test_dim_flat_joins_the_flats_by_profile():
+    """A flat from a much dimmer lamp is still a flat: it is lit like the others."""
+    from prismatic.classify import classify_frames
+    rng = np.random.default_rng(12)
+    ny, nx = 200, 300
+    y = np.arange(ny)[:, None]
+    # five slits across the detector, smooth along the dispersion (x)
+    prof = sum(((y > 20 + 36*k) & (y < 46 + 36*k)).astype(float) for k in range(5))
+    shape = prof*np.ones((1, nx))*(1 + 0.2*np.sin(np.arange(nx)/50.0))[None, :]
+    bright = [shape*20000 + rng.normal(0, 5, (ny, nx)) for _ in range(3)]
+    dim = shape*3000 + rng.normal(0, 5, (ny, nx))          # 15% of the flats
+    star = np.exp(-0.5*((y - 100)/2.0)**2)*np.ones((1, nx))*8000 + rng.normal(0, 5, (ny, nx))
+    ims = bright + [dim, star]
+    types, conf, feats, axis = classify_frames(ims, exptimes=[10.0]*5, rn=5.0)
+    assert types[:4] == ['flat']*4
+    assert types[4] in ('standard', 'science')

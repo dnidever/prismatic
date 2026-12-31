@@ -30,7 +30,9 @@ Features of each frame, after overscan subtraction:
 
 The frames are judged as a set. The dispersion axis comes from a
 confidence-weighted vote over the lit frames. Flats are frames close to the
-brightest smooth frame. Arc candidates are confirmed by sharing lines with
+brightest smooth frame, or smooth frames that light the detector exactly
+as such a flat does (cross-dispersion profiles agreeing to 0.98; a second,
+dimmer lamp). Arc candidates are confirmed by sharing lines with
 each other. Header types are only a cross-check: when the pixels are
 unclear, the header wins, and every disagreement is logged.
 """
@@ -443,6 +445,23 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
                     conf[i] = min(0.99, conf[i] + 0.1)
                 else:
                     conf[i] *= 0.7
+        # a dimmer flat (a second, fainter lamp) fails the brightness test
+        # but lights the detector exactly as the flats do: a smooth frame
+        # whose cross-dispersion profile matches a flat's is a flat.  Only
+        # flats typed by the rules above count, so this does not chain.
+        primary = [i for i in lit if types[i] == 'flat']
+        if primary:
+            for i in lit:
+                f = feats[i]
+                if types[i] in ('flat', 'arc') or f['lineness'] >= 0.05 or \
+                        (f['dominance'] > 0.5 and f['lit'] < maxstarlit) or f['p99'] < 0.02*bmax:
+                    continue
+                agree = max(_corr(f['cross'], feats[j]['cross']) for j in primary)
+                if agree > 0.98:
+                    evid[i]['note'] = ('dimmer than the flats ({:.0%}) but lit like them '
+                                       '(profile agreement {:.4f})'.format(f['p99']/bmax, agree))
+                    types[i] = 'flat'
+                    conf[i] = 0.8
         flats = [i for i in lit if types[i] == 'flat']
         if len(flats) > 1:
             for i in flats:
