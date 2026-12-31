@@ -31,6 +31,20 @@ The automatic pipeline
    transferred by cross-correlation (or solved blind if that is better), the
    other lamps' lines refine every solution, and solutions inconsistent with
    the rest of the setup are flagged (see :ref:`several-lamps` in :doc:`wavecal`).
+   In a setup of four or more slit apertures (echelle orders), neighboring
+   orders share few wavelengths, so transfers do not work. Instead, the reliable
+   orders are carried to the others through the grating equation: m·λ at a
+   detector column is nearly the same in every order. The order numbers come
+   from two reliable orders (their wavelength ratio at the same column), or
+   from a search over the seed's order number and direction, scored on the
+   nearest order. Each order is then predicted from a fit of m·λ(x, m) to the
+   solved ones, shifted to its lines and refined. The number of hypotheses
+   tried enters each false-alarm probability. The consistency test then uses
+   m·λ against m at a common column. On FIRE, one blind seed (order 20) gave
+   the right order numbers (31 to 11) and 10 reliable orders, each within
+   0.5 Å of FIREHOSE's own solution. Coverage is limited by the line list.
+   A slit mask with unrelated slits gets nothing from this step and is left
+   as it was.
 9. **Flat field.** Fiber throughputs come from the flat.
 10. **Extraction.** Fiber frames use the joint extraction, followed by the sky
     subtraction. In slits, an object is found and extracted optimally with the sky

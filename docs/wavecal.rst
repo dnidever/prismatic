@@ -26,8 +26,12 @@ covariance errors. These centers define the wavelength scale, and the LSF below
 is built to agree with them. (Samples are weighted by their errors, so for an
 asymmetric LSF a faint line's center differs slightly from a bright one's:
 about 0.05 px for :math:`h_3 = 0.08`. Equal weights would remove this but gave
-noisier wavelengths in our tests.) Features much narrower or wider than the typical line are dropped, as are
-lines within one FWHM of either end.
+noisier wavelengths in our tests.) Features much narrower or wider than the typical line (outside a factor 2)
+are dropped, as are lines within one FWHM of either end. The typical width is
+the median fitted FWHM of the lines within a factor 2 of the rough width of the
+tallest peaks. Taking it from the lines of highest peak S/N fails where narrow
+spikes (hot pixels) outnumber the lines: on FIRE orders that gave a 0.7-pixel
+width and dropped every real 3.3-pixel ThAr line.
 
 Codes
 -----

@@ -430,9 +430,19 @@ def find_lines(flux, err=None, x=None, nsigma=5.0, fwhm=None, maxlines=None,
                      dtype=[float]*7 + [bool])
     arr = np.array(rows)
     # drop features much narrower or wider than the lines (noise spikes,
-    # cosmic rays, continuum bumps)
-    bright = arr[:, 6] > np.percentile(arr[:, 6], 50)
-    wref = np.median(arr[bright, 4]) if np.any(bright) else fwhm
+    # cosmic rays, continuum bumps).  The reference width is the median
+    # fitted FWHM of the lines within a factor 2 of the rough FWHM of the
+    # tallest peaks (`fwhm`).  Ranking by peak S/N alone fails when narrow
+    # spikes (hot pixels) outnumber the real lines: on a FIRE order it gave a
+    # 0.7-pixel reference and threw out every real 3.3-pixel line; ranking by
+    # integrated flux fails the other way, on wide bumps.
+    fw = arr[:, 4]
+    near = np.isfinite(fw) & (fw > 0.5*fwhm) & (fw < 2.0*fwhm)
+    if np.sum(near) >= 3:
+        wref = float(np.median(fw[near]))
+    else:
+        bright = arr[:, 6] > np.percentile(arr[:, 6], 50)
+        wref = float(np.median(fw[bright])) if np.any(bright) else fwhm
     okw = (arr[:, 4] > 0.5*wref) & (arr[:, 4] < 2.0*wref)
     # lines cut by the ends of the spectrum have biased centers
     okw &= (arr[:, 0] > wref) & (arr[:, 0] < n - 1 - wref)

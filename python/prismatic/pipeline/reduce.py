@@ -603,7 +603,10 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
             log.lap('arc_extract', tag)
             prim = int(np.argmax([L['lineness'] for L in lamps]))
             if refs:
-                sols, info = solve_lamps(lamps, refs, aps, log=log, tag=tag)
+                # several slit apertures in one setup: echelle orders (or a slit mask,
+                # where the order chain finds nothing reliable and changes nothing)
+                sols, info = solve_lamps(lamps, refs, aps, log=log, tag=tag,
+                                         echelle=(s['kind'] == 'slit' and len(aps) >= 4))
                 s['solutions'] = sols
                 if info['primary'] is not None:
                     prim = info['primary']

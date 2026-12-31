@@ -234,3 +234,99 @@ def test_combine_exposures_adds_counts_and_rejects_cosmic_rays():
     assert abs(np.median(tot[:, :30]) - 200) < 10
     # the saturated line is kept as observed, not replaced
     assert np.allclose(tot[:, 40], sum(im[:, 40] for im in ims))
+
+
+def _echelle_setup(seed=3, norder=10, npix=2000):
+    """Synthetic echelle: orders with m*lambda(x) the same smooth function of x.
+
+    Parameters
+    ----------
+    seed : int, optional
+        Random seed.
+    norder : int, optional
+        Number of orders.
+    npix : int, optional
+        Order length in pixels (s = detector x).
+
+    Returns
+    -------
+    truth : list of callable
+        True lambda(s) of each aperture.
+    lines : list of astropy.table.Table
+        Detected lines (``x``, ``x_err``): 60% of the list lines in range
+        plus 8 junk lines per order.
+    ref : ReferenceIndex
+        The line list.
+    morder : list of int
+        True order numbers (decreasing with the aperture index).
+    """
+    from astropy.table import Table
+    from prismatic.wavecal import ReferenceIndex
+    rng = np.random.default_rng(seed)
+    morder = [29 - j for j in range(norder)]
+
+    def mlam(x):
+        """m*lambda (Angstrom) at detector column x."""
+        u = np.asarray(x, float) - 1000.0
+        return 260000.0 - 13.0*u - 1e-4*u**2
+
+    truth = [(lambda s, m=m: mlam(s)/m) for m in morder]
+    ref = np.sort(rng.uniform(8000, 14500, 450))
+    xg = np.arange(npix, dtype=float)
+    lines = []
+    for j, m in enumerate(morder):
+        wg = truth[j](xg)
+        inr = ref[(ref > wg.min()) & (ref < wg.max())]
+        xs = np.interp(inr, wg[::-1], xg[::-1])
+        xs = xs[rng.random(xs.size) < 0.6]
+        xs = np.sort(np.concatenate([xs + rng.normal(0, 0.03, xs.size),
+                                     rng.uniform(10, npix - 10, 8)]))
+        lines.append(Table({'x': xs, 'x_err': np.full(xs.size, 0.05)}))
+    return truth, lines, ReferenceIndex(ref), morder
+
+
+def test_echelle_chain_finds_order_numbers_and_solves_all_orders():
+    """From one solved order the chain finds the order numbers and solves the rest."""
+    from prismatic.pipeline.arcs import echelle_chain
+    from prismatic.wavecal.match import refine_solution
+    truth, lines, ref, morder = _echelle_setup()
+    n = len(truth)
+    npix = 2000
+    j0 = 4
+    seed = refine_solution(np.asarray(lines[j0]['x']), ref, truth[j0], (0.0, npix - 1.0),
+                           x_err=np.asarray(lines[j0]['x_err']))
+    assert seed is not None and seed.meta['p_false'] < 1e-3
+    seed.meta['reliable'] = True
+    sols = {j: None for j in range(n)}
+    sols[j0] = seed
+    xdisp = [(lambda s: np.asarray(s, float)) for _ in range(n)]
+    new, mo = echelle_chain(sols, lines, xdisp, [npix - 1.0]*n, ref, pos=np.arange(n))
+    assert [mo[j] for j in range(n)] == morder
+    assert set(new) == set(range(n)) - {j0}
+    s = np.linspace(0, npix - 1, 50)
+    for j, sol in new.items():
+        assert sol.meta['reliable']
+        assert np.max(np.abs(sol(s) - truth[j](s))) < 0.05
+
+
+def test_echelle_chain_leaves_unrelated_slits_alone():
+    """Slits that are not echelle orders get no new solutions."""
+    from prismatic.pipeline.arcs import echelle_chain
+    from prismatic.wavecal.match import refine_solution
+    truth, lines, ref, morder = _echelle_setup(seed=5)
+    rng = np.random.default_rng(1)
+    n = len(truth)
+    # every slit but the seed sees unrelated lines
+    from astropy.table import Table
+    for j in range(n):
+        if j != 4:
+            xs = np.sort(rng.uniform(10, 1990, 40))
+            lines[j] = Table({'x': xs, 'x_err': np.full(xs.size, 0.05)})
+    seed = refine_solution(np.asarray(lines[4]['x']), ref, truth[4], (0.0, 1999.0),
+                           x_err=np.asarray(lines[4]['x_err']))
+    seed.meta['reliable'] = True
+    sols = {j: None for j in range(n)}
+    sols[4] = seed
+    xdisp = [(lambda s: np.asarray(s, float)) for _ in range(n)]
+    new, mo = echelle_chain(sols, lines, xdisp, [1999.0]*n, ref, pos=np.arange(n))
+    assert new == {}

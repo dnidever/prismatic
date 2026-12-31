@@ -23,6 +23,17 @@
            "wave_within": [8000, 25500], "min_frames": {"arc": 4, "science+standard": 4}},
   "max_minutes": 30
  },
+ "fire_sub_firehose": {
+  "_note": "Magellan FIRE echelle, as fire_sub but with the FIREHOSE ThAr list (vacuum; the lines FIREHOSE identified in its ThAr_guess_v6 orders plus eso_thar_FIRE.lst, 177 lines; built on Tempest, not shipped). Checks the echelle order chain.",
+  "raw": "fire_ut131223/sub/raw",
+  "linelists": ["fire_ut131223/fire_thar_firehose.txt"],
+  "types": {"fire_00(8[89]|9[0-9])|fire_0100": "flat", "fire_010[1-4]": "arc",
+            "fire_010[5-9]": "dark", "fire_011[4578]": ["science", "standard"]},
+  "max_setups": 1,
+  "main": {"kind": "slit", "napertures": [17, 23], "nreliable_min": 8,
+           "wave_within": [8000, 25500], "min_frames": {"arc": 4, "science+standard": 4}},
+  "max_minutes": 30
+ },
  "fire_ut131223": {
   "_note": "The whole FIRE night: 100 frames, about 49 MC-halo giants, telluric A stars, twilights, 3 RV standards",
   "raw": "fire_ut131223/raw",

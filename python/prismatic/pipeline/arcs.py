@@ -29,6 +29,13 @@ solve.  The solution therefore runs in four steps:
 
 With one lamp and one list this reduces to the single-lamp solution with
 several cross-checked seeds and the consistency test.
+
+For the orders of an echelle (``echelle=True``), the transfers between
+apertures do not work (neighboring orders share few wavelengths).  After
+step 2 the reliable orders are carried to the others with
+:func:`echelle_chain`: m * lambda at a detector column is nearly the same
+in every order, so once the order numbers are known each order is predicted
+from the solved ones and refined on its own lines.
 """
 
 import numpy as np
@@ -655,6 +662,45 @@ def _trimmed_trend(x, y, ok, deg, frac=0.6, niter=10):
     return c, use
 
 
+def _common_column(aps, idx):
+    """Position along each aperture of one detector column common to all.
+
+    Parameters
+    ----------
+    aps : ApertureSet
+        The apertures.
+    idx : array_like of int
+        The apertures to use.
+
+    Returns
+    -------
+    s : ndarray
+        For each aperture in `idx`, the s at which its centerline crosses the
+        median of the apertures' middle columns (along the dispersion axis);
+        the aperture middle where it does not reach that column (and for
+        all, if the apertures have no ``centerline``).
+    """
+    idx = [int(j) for j in idx]
+    if not all(hasattr(aps[j], 'centerline') for j in idx):
+        return np.array([0.5*aps[j].length for j in idx])
+    xs, ys = aps[idx[0]].centerline(np.linspace(0, aps[idx[0]].length, 5))
+    ax = 0 if np.ptp(xs) >= np.ptp(ys) else 1
+    grids = []
+    for j in idx:
+        sg = np.linspace(0, aps[j].length, 200)
+        grids.append((sg, np.asarray(aps[j].centerline(sg)[ax], float)))
+    xmid = float(np.median([np.interp(0.5*aps[j].length, sg, xg)
+                            for j, (sg, xg) in zip(idx, grids)]))
+    out = []
+    for j, (sg, xg) in zip(idx, grids):
+        o = np.argsort(xg)
+        if xg.min() <= xmid <= xg.max():
+            out.append(float(np.interp(xmid, xg[o], sg[o])))
+        else:
+            out.append(0.5*aps[j].length)
+    return np.array(out)
+
+
 def check_consistency(sols, aps, log=None, tag='', nmad=6.0, maxdisp=0.05):
     """Flag solutions far from the common trend of a multi-aperture setup.
 
@@ -663,12 +709,17 @@ def check_consistency(sols, aps, log=None, tag='', nmad=6.0, maxdisp=0.05):
     order.  Two quantities are compared with smooth trends over the aperture
     index:
 
+    Both are evaluated at one detector column common to the apertures
+    (:func:`_common_column`; the aperture middle when there is none).
+
     * the relative dispersion ``(dlambda/dx)/lambda_c``, which is the same
       for all apertures of a fiber setup and for all orders of an echelle
       (constant resolving power per pixel); it must lie within `maxdisp` of
       a robust quadratic trend;
     * the inverse central wavelength ``1/lambda_c``, which is nearly linear
-      in the order number of an echelle and smooth for fibers; its
+      in the order number of an echelle and smooth for fibers (when the
+      apertures carry order numbers, ``meta['order']``, ``m*lambda_c``
+      against m is used instead); its
       residual, converted to pixels, must be within `nmad` robust sigmas (at
       least 3 pixels) of a robust quadratic trend.
 
@@ -701,8 +752,15 @@ def check_consistency(sols, aps, log=None, tag='', nmad=6.0, maxdisp=0.05):
     if len(idx) < 5:
         return []
     idx = np.array(sorted(idx))
-    wc = np.array([float(sols[j](0.5*aps[j].length)) for j in idx])
-    dc = np.array([float(sols[j](aps[j].length) - sols[j](0.0))/aps[j].length for j in idx])
+    sc = _common_column(aps, idx)
+    # wavelength and dispersion (per unit s, from a +-1 sample difference) at
+    # a common detector column: in an echelle m*lambda and the relative
+    # dispersion there are nearly the same in every order, while the
+    # aperture middles (and the mean dispersions) differ with the orders'
+    # different column ranges
+    wc = np.array([float(sols[j](sc[k])) for k, j in enumerate(idx)])
+    dc = np.array([float(sols[j](sc[k] + 1.0) - sols[j](sc[k] - 1.0))/2.0
+                   for k, j in enumerate(idx)])
     # all dispersions must have one sign (and the central wavelength be > 0)
     sgn = np.sign(np.median(dc))
     bad = (dc*sgn <= 0) | (wc <= 0)
@@ -718,20 +776,39 @@ def check_consistency(sols, aps, log=None, tag='', nmad=6.0, maxdisp=0.05):
         deg = min(2, int(ok.sum()) - 3)
         # 2. inverse central wavelength against its robust trend; residuals
         # in pixels: d(lambda) = lambda^2 d(1/lambda), divided by dispersion
-        iw = np.where(ok, 1.0/np.where(wc > 0, wc, 1.0), 0.0)
+        morder = [(getattr(aps[int(j)], 'meta', None) or {}).get('order') for j in idx]
+        if all(m is not None for m in morder):
+            # echelle orders with known numbers: m*lambda against m (the
+            # grating equation at a fixed column; smoother than 1/lambda
+            # against the index, and it bridges gaps in the solved orders)
+            mo = np.array(morder, float)
+            u = mo
+            iw = np.where(ok, mo*wc, 0.0)
+            # the curve has real curvature beyond quadratic (FIRE: a
+            # quadratic misses a correct order beyond a gap by 5 pixels, a
+            # cubic by 1.7); a wrong order is off by thousands of pixels
+            mdeg = 3 if ok.sum() >= 8 else deg
 
-        def pix(coef):
-            """Residuals of the central wavelength from the trend, in pixels."""
-            return (iw - np.polyval(coef, idx))*wc**2/np.abs(dc)
+            def pix(coef):
+                """Residuals of the central wavelength from the trend, in pixels."""
+                return (iw - np.polyval(coef, u))/mo/np.abs(dc)
+        else:
+            u = idx.astype(float)
+            iw = np.where(ok, 1.0/np.where(wc > 0, wc, 1.0), 0.0)
+            mdeg = deg
 
-        c, use = _trimmed_trend(idx, iw, ok, deg)
+            def pix(coef):
+                """Residuals of the central wavelength from the trend, in pixels."""
+                return (iw - np.polyval(coef, u))*wc**2/np.abs(dc)
+
+        c, use = _trimmed_trend(u, iw, ok, mdeg)
         r = pix(c)
         sig = 1.4826*np.median(np.abs(r[use] - np.median(r[use])))
         ok = ~bad & (np.abs(r) <= max(nmad*sig, 3.0))
         for _ in range(5):
             if ok.sum() < 4:
                 break
-            c = np.polyfit(idx[ok], iw[ok], min(2, int(ok.sum()) - 3))
+            c = np.polyfit(u[ok], iw[ok], min(mdeg, int(ok.sum()) - 3))
             r = pix(c)
             sig = 1.4826*np.median(np.abs(r[ok] - np.median(r[ok])))
             new = ~bad & (np.abs(r) <= max(nmad*sig, 3.0))
@@ -749,7 +826,269 @@ def check_consistency(sols, aps, log=None, tag='', nmad=6.0, maxdisp=0.05):
     return flagged
 
 
-def solve_lamps(lamps, refs, aps, log=None, tag='', nseed=5):
+def _shift_scan(xl, func, rw, maxshift, step=0.5, tol=1.5):
+    """Best shift of a predicted solution: most detected lines near list lines.
+
+    Parameters
+    ----------
+    xl : ndarray
+        Detected line positions (samples along the aperture).
+    func : callable
+        Predicted lambda(s).
+    rw : ndarray
+        Sorted reference wavelengths.
+    maxshift : float
+        Largest shift tried, in samples (both signs).
+    step : float, optional
+        Shift step in samples.  Default 0.5.
+    tol : float, optional
+        Match distance in samples.  Default 1.5.
+
+    Returns
+    -------
+    shift : float
+        The best shift (the prediction is ``func(s + shift)``).
+    nmatch : int
+        Lines matched at that shift.
+    ntried : int
+        Number of shifts tried.
+    """
+    shifts = np.arange(-maxshift, maxshift + 0.5*step, step)
+    # all shifts at once: three calls of func on (nshift * nline) positions
+    X = (np.asarray(xl, float)[None, :] + shifts[:, None]).ravel()
+    w = np.asarray(func(X), float)
+    disp = np.abs(np.asarray(func(X + 0.5), float) - np.asarray(func(X - 0.5), float))
+    j = np.clip(np.searchsorted(rw, w), 1, rw.size - 1)
+    dmin = np.minimum(np.abs(rw[j] - w), np.abs(rw[j-1] - w))
+    counts = np.sum((dmin <= tol*disp).reshape(shifts.size, -1), axis=1)
+    k = int(np.argmax(counts))          # first (most negative) shift among ties
+    return float(shifts[k]), int(counts[k]), shifts.size
+
+
+def _order_model(solved, lam, xdisp, lengths, morder, deg_x=3):
+    """Fit m*lambda = M(x, m) to the solved orders of an echelle.
+
+    Parameters
+    ----------
+    solved : list of int
+        Apertures with reliable solutions.
+    lam : dict
+        Aperture -> callable lambda(s).
+    xdisp : list of callable
+        Aperture -> dispersion coordinate on the detector, x(s).
+    lengths : list of float
+        Aperture lengths.
+    morder : dict
+        Aperture -> order number m.
+    deg_x : int, optional
+        Polynomial degree in x.  Default 3.
+
+    Returns
+    -------
+    callable
+        ``M(x, m)``; it is linear in m with two solved orders and quadratic
+        with four or more (constant with one).
+    """
+    X, Mv, Y = [], [], []
+    for j in solved:
+        sg = np.linspace(0, lengths[j], 25)
+        X.append(xdisp[j](sg))
+        Mv.append(np.full(sg.size, float(morder[j])))
+        Y.append(morder[j]*lam[j](sg))
+    X, Mv, Y = np.concatenate(X), np.concatenate(Mv), np.concatenate(Y)
+    x0, xs = 0.5*(X.max() + X.min()), max(0.5*(X.max() - X.min()), 1.0)
+    m0 = float(np.mean(Mv))
+    km = 0 if len(solved) < 2 else (1 if len(solved) < 4 else 2)
+    terms = [(i, k) for i in range(deg_x + 1) for k in range(km + 1) if not (k == 2 and i > 1)]
+
+    def design(x, m):
+        """Design matrix of the model terms at (x, m)."""
+        u = (np.asarray(x, float) - x0)/xs
+        dm = np.asarray(m, float) - m0
+        return np.column_stack([u**i * dm**k for i, k in terms])
+
+    c, *_ = np.linalg.lstsq(design(X, Mv), Y, rcond=None)
+    return lambda x, m: design(np.atleast_1d(x), np.broadcast_to(m, np.shape(np.atleast_1d(x)))) @ c
+
+
+def echelle_chain(sols, lines, xdisp, lengths, ref, pos, mrange=(2, 300), maxshift=25.0,
+                  threshold=1e-3, log=None, tag=''):
+    """Carry reliable solutions across the orders of an echelle.
+
+    In an echelle, m * lambda at a given detector column x is nearly the
+    same in every order (it drifts slowly with m), so a solved order
+    predicts its neighbors once the order numbers are known.  The order
+    numbers come from two reliable orders (their wavelength ratio at the
+    same x), or else from a search over the seed's order number and the
+    direction in which m runs across the apertures, scored on the nearest
+    order with lines.  Then, outward from the solved orders, each order is
+    predicted from a fit of m * lambda = M(x, m) to all the solved ones,
+    shifted to its lines and refined (:func:`refine_solution`).  The
+    number of hypotheses tried enters each false-alarm probability.
+
+    Parameters
+    ----------
+    sols : dict
+        Aperture -> WavelengthSolution or None (the solutions so far).
+    lines : list of astropy.table.Table
+        Detected lines of each aperture (``x``, ``x_err``).
+    xdisp : list of callable
+        Aperture -> detector coordinate along the dispersion, x(s).
+    lengths : list of float
+        Aperture lengths.
+    ref : ReferenceIndex
+        The line list.
+    pos : array_like
+        Cross-dispersion position of each aperture (orders are neighbors in
+        this order).
+    mrange : tuple of int, optional
+        Order numbers tried for the seed.  Default (2, 300).
+    maxshift : float, optional
+        Largest shift (samples) searched around a prediction from one
+        order; later predictions use a fifth of it.  Default 25.
+    threshold : float, optional
+        False-alarm probability below which a solution is reliable.
+        Default 1e-3.
+    log : DecisionLog, optional
+        The log.
+    tag : str, optional
+        Setup name for the log.
+
+    Returns
+    -------
+    new : dict
+        Aperture -> new reliable WavelengthSolution (``meta['method']`` is
+        ``'echelle'``), for apertures that had none.
+    morder : dict
+        Aperture -> order number (empty if the order numbers could not be
+        found).
+    """
+    rw = ref.wave
+    n = len(lengths)
+    rank = np.argsort(np.argsort(np.asarray(pos, float)))
+    good = [j for j in range(n) if sols.get(j) is not None and sols[j].meta.get('reliable')]
+    if not good or n < 3:
+        return {}, {}
+    lam = {j: sols[j].function for j in good}
+
+    def predict_from(j0, m0, j, mj):
+        """lambda_j(s) predicted from order j0 (number m0) for order j (number mj)."""
+        sg = np.linspace(-0.3*lengths[j0], 1.3*lengths[j0], 400)
+        xg = xdisp[j0](sg)
+        o = np.argsort(xg)
+
+        def f(s):
+            """Predicted wavelength at s along aperture j."""
+            s0 = np.interp(xdisp[j](s), xg[o], sg[o])
+            return lam[j0](s0)*m0/mj
+        return f
+
+    def try_order(j, func, nhyp_extra, shift):
+        """Shift-scan and refine one prediction; return the solution or None."""
+        t = lines[j]
+        if len(t) < 4:
+            return None
+        xl = np.asarray(t['x'], float)
+        d, nm, ns = _shift_scan(xl, func, rw, shift)
+        if nm < 4:
+            return None
+        sol = refine_solution(xl, ref, lambda s: func(s + d), (0.0, lengths[j]),
+                              x_err=np.asarray(t['x_err'], float), tol_start=2.0,
+                              nhyp=ns*nhyp_extra)
+        if sol is not None:
+            sol.meta['reliable'] = sol.meta.get('p_false', 1.0) < threshold
+            sol.meta['method'] = 'echelle'
+        return sol
+
+    # --- order numbers ---------------------------------------------------
+    morder = {}
+    j0 = max(good, key=lambda j: sols[j].nmatch)
+    if len(good) >= 2:
+        # two reliable orders: m0*lambda0(x) = m1*lambda1(x), m1 = m0 + d*(r1 - r0)
+        votes = {}
+        for j1 in good:
+            if j1 == j0:
+                continue
+            f = predict_from(j0, 1.0, j1, 1.0)         # lambda0 at the x of j1's samples
+            sg = np.linspace(0.2*lengths[j1], 0.8*lengths[j1], 9)
+            ratio = np.median(f(sg)/lam[j1](sg))          # = m1/m0
+            dr = rank[j1] - rank[j0]
+            if abs(ratio - 1) < 1e-6:
+                continue
+            m0 = dr/(ratio - 1)                             # with d = +1
+            d = 1 if m0 > 0 else -1
+            m0 = abs(m0)
+            if abs(m0 - round(m0)) < 0.25 and round(m0) >= 1:
+                votes[(int(round(m0)), d)] = votes.get((int(round(m0)), d), 0) + 1
+        if votes:
+            (m0, d), nv = max(votes.items(), key=lambda kv: kv[1])
+            morder = {j: m0 + d*int(rank[j] - rank[j0]) for j in range(n)}
+            how = 'from {:d} reliable orders'.format(nv + 1)
+    if not morder:
+        # one seed: search m0 and the direction on the nearest order with lines
+        cand = sorted((j for j in range(n) if j not in good and len(lines[j]) >= 4),
+                      key=lambda j: abs(int(rank[j]) - int(rank[j0])))
+        best = None
+        for j1 in cand[:2]:
+            dr = int(rank[j1] - rank[j0])
+            hyps = []
+            for m0 in range(mrange[0], mrange[1] + 1):
+                for d in (1, -1):
+                    m1 = m0 + d*dr
+                    if m1 < 1:
+                        continue
+                    f = predict_from(j0, m0, j1, m1)
+                    xl = np.asarray(lines[j1]['x'], float)
+                    sh, nm, ns = _shift_scan(xl, f, rw, maxshift)
+                    hyps.append((nm, m0, d))
+            ntot = len(hyps)*int(2*maxshift/0.5 + 1)
+            # refine the few best-scoring hypotheses
+            for nm, m0, d in sorted(hyps, reverse=True)[:5]:
+                sol = try_order(j1, predict_from(j0, m0, j1, m0 + d*dr), len(hyps), maxshift)
+                if sol is not None and sol.meta['reliable'] and \
+                        (best is None or _logpf(sol) < _logpf(best[0])):
+                    best = (sol, m0, d, j1)
+            if best is not None:
+                break
+        if best is None:
+            if log is not None:
+                log.add('wavecal', tag, 'echelle: order numbers not found',
+                        evidence={'seed': int(j0)})
+            return {}, {}
+        sol, m0, d, j1 = best
+        morder = {j: m0 + d*int(rank[j] - rank[j0]) for j in range(n)}
+        lam[j1] = sol.function
+        good.append(j1)
+        sols = dict(sols)
+        sols[j1] = sol
+        how = 'search from ap{:d}'.format(int(j0))
+    if min(morder.values()) < 1:
+        return {}, {}
+    if log is not None:
+        log.add('wavecal', tag, 'echelle orders',
+                evidence={'seed': int(j0), 'm_seed': int(morder[j0]), 'how': how,
+                          'orders': {int(j): int(m) for j, m in morder.items()}})
+    # --- outward from the solved orders -------------------------------------
+    new = {j: sols[j] for j in good if sols[j].meta.get('method') == 'echelle'}
+    tried = set()
+    while True:
+        todo = [j for j in range(n) if j not in good and j not in tried and len(lines[j]) >= 4]
+        if not todo:
+            break
+        j = min(todo, key=lambda k: min(abs(int(rank[k]) - int(rank[g])) for g in good))
+        tried.add(j)
+        M = _order_model(good, lam, xdisp, lengths, morder)
+        mj = morder[j]
+        sol = try_order(j, lambda s, M=M, mj=mj, j=j: M(xdisp[j](s), mj)/mj, 1, maxshift/5)
+        if sol is not None and sol.meta['reliable']:
+            new[j] = sol
+            lam[j] = sol.function
+            good.append(j)
+            tried.clear()               # a better model may now solve orders that failed
+    return new, morder
+
+
+def solve_lamps(lamps, refs, aps, log=None, tag='', nseed=5, echelle=False):
     """Solve the wavelengths of all apertures of a setup from one or more lamps.
 
     See the module docstring for the method.
@@ -769,6 +1108,10 @@ def solve_lamps(lamps, refs, aps, log=None, tag='', nseed=5):
         Setup name for the log.
     nseed : int, optional
         Apertures solved blind per (lamp, list) pair.  Default 5.
+    echelle : bool, optional
+        The apertures may be the orders of an echelle: apertures still not
+        reliable after the transfers are tried with :func:`echelle_chain`.
+        Default False.
 
     Returns
     -------
@@ -845,6 +1188,20 @@ def solve_lamps(lamps, refs, aps, log=None, tag='', nseed=5):
             if cand is not None and (psol[j] is None or _logpf(cand) < _logpf(psol[j])):
                 cand.meta['method'] = 'transfer from ap{:d}'.format(int(r))
                 psol[j] = cand
+    # echelle orders: carry the reliable orders to the others
+    nrel = sum(1 for s_ in psol.values() if s_ is not None and s_.meta.get('reliable'))
+    if echelle and 0 < nrel < n and n >= 4:
+        xs_, ys_ = aps[0].centerline(np.linspace(0, aps[0].length, 5))
+        along_x = np.ptp(xs_) >= np.ptp(ys_)
+        xdisp = [(lambda s_, a=a: a.centerline(s_)[0 if along_x else 1]) for a in aps]
+        pos = [float(a.centerline(0.5*a.length)[1 if along_x else 0]) for a in aps]
+        new, morder = echelle_chain(psol, lamp0['lines'], xdisp, [a.length for a in aps], ref0,
+                                    pos, log=log, tag=tag)
+        for j, sol in new.items():
+            if psol.get(j) is None or not psol[j].meta.get('reliable'):
+                psol[j] = sol
+        for j, m in morder.items():
+            aps[j].meta['order'] = int(m)
     # the other lamps, and all lamps' lines fitted together
     for j in range(n):
         s = psol.get(j)
