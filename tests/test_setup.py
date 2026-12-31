@@ -1,0 +1,63 @@
+"""Tests of setup grouping (prismatic.classify.group_setups)."""
+import numpy as np
+
+from prismatic.classify import group_setups
+
+
+def _profile(centers, n=400, width=6.0, amps=None):
+    """A cross-dispersion profile with Gaussian apertures.
+
+    Parameters
+    ----------
+    centers : sequence of float
+        Aperture centers (pixels).
+    n : int, optional
+        Profile length.  Default 400.
+    width : float, optional
+        Gaussian sigma of each aperture.  Default 6.
+    amps : sequence of float, optional
+        Aperture amplitudes.  Default all 1.
+
+    Returns
+    -------
+    ndarray
+        The profile.
+    """
+    x = np.arange(n, dtype=float)
+    amps = np.ones(len(centers)) if amps is None else amps
+    return sum(a*np.exp(-0.5*((x - c)/width)**2) for a, c in zip(amps, centers))
+
+
+def _feats(profiles):
+    """Feature dicts holding only the cross profile."""
+    return [{'cross': p} for p in profiles]
+
+
+def test_two_real_setups_stay_apart():
+    """Frames go with the flats whose apertures they share."""
+    a = np.arange(30, 380, 40.0)
+    b = a + 20
+    prof = [_profile(a), _profile(a), _profile(b), _profile(b),
+            _profile(a, width=3), _profile(b, width=3)]
+    types = ['flat', 'flat', 'flat', 'flat', 'arc', 'arc']
+    sets = group_setups(types, _feats(prof), [(400, 400)]*6)
+    assert len(sets) == 2
+    assert sets[0]['flat'] == [0, 1] and sets[0]['arc'] == [4]
+    assert sets[1]['flat'] == [2, 3] and sets[1]['arc'] == [5]
+
+
+def test_odd_flat_does_not_take_the_arcs():
+    """One odd flat (another lamp color) makes its own group, but the arcs,
+    which match no group clearly, join the main group, and the odd group is
+    dropped."""
+    rng = np.random.default_rng(0)
+    c = np.arange(30, 380, 25.0)
+    flat = _profile(c, width=9)
+    odd = _profile(c, width=9, amps=np.linspace(0.1, 3, c.size))**2
+    arc = rng.uniform(0, 1, 400)**20                   # sparse, unlike any flat
+    prof = [flat, flat*1.01, flat*0.99, odd, arc, arc[::-1], flat*0.2 + 0.01]
+    types = ['flat', 'flat', 'flat', 'flat', 'arc', 'arc', 'science']
+    sets = group_setups(types, _feats(prof), [(400, 400)]*7)
+    assert len(sets) == 1
+    assert sets[0]['flat'] == [0, 1, 2]
+    assert sets[0]['arc'] == [4, 5] and sets[0]['science'] == [6]

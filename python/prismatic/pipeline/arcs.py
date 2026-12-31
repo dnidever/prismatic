@@ -503,12 +503,64 @@ def combine_lamps(j, primary_sol, lamps, refs, assign, k0, ap, threshold=1e-3):
     return WavelengthSolution(func, x[good], w[good], nl, tol, meta=meta)
 
 
+def _trimmed_trend(x, y, ok, deg, frac=0.6, niter=10):
+    """Polynomial trend of `y` with `x`, started from a trimmed fit.
+
+    The best `frac` of the points (smallest residuals) are refitted until the
+    set no longer changes, so a few outliers cannot pull the trend toward
+    themselves.
+
+    Parameters
+    ----------
+    x, y : ndarray
+        The points.
+    ok : ndarray of bool
+        Points that may be used.
+    deg : int
+        Polynomial degree.
+    frac : float, optional
+        Fraction of the usable points kept in the trimmed fit.  Default 0.6.
+    niter : int, optional
+        Largest number of refits.  Default 10.
+
+    Returns
+    -------
+    coef : ndarray
+        Polynomial coefficients (``np.polyval`` order).
+    use : ndarray of bool
+        The points of the final trimmed fit.
+    """
+    use = ok.copy()
+    h = max(int(np.ceil(frac*ok.sum())), deg + 2)
+    c = np.polyfit(x[use], y[use], deg)
+    for _ in range(niter):
+        c = np.polyfit(x[use], y[use], deg)
+        ar = np.where(ok, np.abs(y - np.polyval(c, x)), np.inf)
+        new = np.zeros_like(ok)
+        new[np.argsort(ar)[:h]] = True
+        if np.array_equal(new, use):
+            break
+        use = new
+    return c, use
+
+
 def check_consistency(sols, aps, log=None, tag='', nmad=6.0, maxdisp=0.05):
     """Flag solutions far from the common trend of a multi-aperture setup.
 
-    The mean dispersion must be within `maxdisp` of the median of the
-    reliable solutions, and the central wavelength within `nmad` robust
-    sigmas (at least 3 pixels) of a quadratic trend with aperture index.
+    Works for fibers or slitlets that share one wavelength range and for the
+    orders of an echelle, whose ranges and dispersions change from order to
+    order.  Two quantities are compared with smooth trends over the aperture
+    index:
+
+    * the relative dispersion ``(dlambda/dx)/lambda_c``, which is the same
+      for all apertures of a fiber setup and for all orders of an echelle
+      (constant resolving power per pixel); it must lie within `maxdisp` of
+      a robust quadratic trend;
+    * the inverse central wavelength ``1/lambda_c``, which is nearly linear
+      in the order number of an echelle and smooth for fibers; its
+      residual, converted to pixels, must be within `nmad` robust sigmas (at
+      least 3 pixels) of a robust quadratic trend.
+
     Needs at least 5 reliable solutions; otherwise nothing is flagged.
 
     Parameters
@@ -526,7 +578,8 @@ def check_consistency(sols, aps, log=None, tag='', nmad=6.0, maxdisp=0.05):
         Threshold on the central-wavelength residual, in robust sigmas.
         Default 6.
     maxdisp : float, optional
-        Largest relative difference from the median dispersion.  Default 0.05.
+        Largest relative difference of the relative dispersion from its
+        trend.  Default 0.05.
 
     Returns
     -------
@@ -537,38 +590,40 @@ def check_consistency(sols, aps, log=None, tag='', nmad=6.0, maxdisp=0.05):
     if len(idx) < 5:
         return []
     idx = np.array(sorted(idx))
-    L = np.array([aps[j].length for j in idx])
     wc = np.array([float(sols[j](0.5*aps[j].length)) for j in idx])
     dc = np.array([float(sols[j](aps[j].length) - sols[j](0.0))/aps[j].length for j in idx])
-    md = np.median(dc)
-    bad = (dc*md <= 0) | (np.abs(dc/md - 1) > maxdisp)
+    # all dispersions must have one sign (and the central wavelength be > 0)
+    sgn = np.sign(np.median(dc))
+    bad = (dc*sgn <= 0) | (wc <= 0)
     ok = ~bad
     if ok.sum() >= 5:
-        # robust quadratic trend of the central wavelength with aperture
-        # index, started by a trimmed fit (the best 60% of the points refitted
-        # until stable), so outliers cannot pull the trend toward themselves
-        deg = min(2, ok.sum()-3)
-        use = ok.copy()
-        h = max(int(np.ceil(0.6*ok.sum())), deg + 2)
-        for _ in range(10):
-            c = np.polyfit(idx[use], wc[use], deg)
-            r = wc - np.polyval(c, idx)
-            ar = np.where(ok, np.abs(r), np.inf)
-            new = np.zeros_like(ok)
-            new[np.argsort(ar)[:h]] = True
-            if np.array_equal(new, use):
-                break
-            use = new
+        deg = min(2, int(ok.sum()) - 3)
+        # 1. relative dispersion against its robust trend
+        rd = np.where(ok, dc/np.where(wc > 0, wc, 1.0), 0.0)
+        c, _ = _trimmed_trend(idx, rd, ok, deg)
+        bad |= np.abs(rd/np.polyval(c, idx) - 1) > maxdisp
+        ok = ~bad
+    if ok.sum() >= 5:
+        deg = min(2, int(ok.sum()) - 3)
+        # 2. inverse central wavelength against its robust trend; residuals
+        # in pixels: d(lambda) = lambda^2 d(1/lambda), divided by dispersion
+        iw = np.where(ok, 1.0/np.where(wc > 0, wc, 1.0), 0.0)
+
+        def pix(coef):
+            """Residuals of the central wavelength from the trend, in pixels."""
+            return (iw - np.polyval(coef, idx))*wc**2/np.abs(dc)
+
+        c, use = _trimmed_trend(idx, iw, ok, deg)
+        r = pix(c)
         sig = 1.4826*np.median(np.abs(r[use] - np.median(r[use])))
-        ok = ~bad & (np.abs(r) <= max(nmad*sig, 3*abs(md)))
+        ok = ~bad & (np.abs(r) <= max(nmad*sig, 3.0))
         for _ in range(5):
             if ok.sum() < 4:
                 break
-            c = np.polyfit(idx[ok], wc[ok], min(2, ok.sum()-3))
-            r = wc - np.polyval(c, idx)
+            c = np.polyfit(idx[ok], iw[ok], min(2, int(ok.sum()) - 3))
+            r = pix(c)
             sig = 1.4826*np.median(np.abs(r[ok] - np.median(r[ok])))
-            lim = max(nmad*sig, 3*abs(md))
-            new = ~bad & (np.abs(r) <= lim)
+            new = ~bad & (np.abs(r) <= max(nmad*sig, 3.0))
             if np.array_equal(new, ok):
                 break
             ok = new

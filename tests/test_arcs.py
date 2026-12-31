@@ -128,6 +128,65 @@ def test_consistency_flags_an_outlier(solved):
     assert sols[4].meta['inconsistent'] and not sols[4].meta['reliable']
 
 
+class _Linear:
+    """A linear wavelength solution ``w0 + d*x`` with a ``meta`` dict.
+
+    Parameters
+    ----------
+    w0 : float
+        Wavelength at x = 0 (Angstrom).
+    d : float
+        Dispersion (Angstrom per pixel).
+    """
+
+    def __init__(self, w0, d):
+        self.w0, self.d = w0, d
+        self.meta = {'reliable': True}
+
+    def __call__(self, x):
+        return self.w0 + self.d*np.asarray(x, float)
+
+
+def _echelle(nord=21, m0=11, npix=2048.0, blaze=1.7e5, rpix=1.0/40000.0):
+    """Linear solutions of synthetic echelle orders.
+
+    Order m is centered at ``blaze/m`` (Angstrom) with dispersion
+    ``rpix*lambda_c`` per pixel, as for an echelle at fixed blaze angle.
+
+    Returns
+    -------
+    sols : dict
+        Aperture index -> solution (index 0 is the reddest order).
+    aps : list
+        Objects with a ``length`` of `npix`.
+    """
+    sols, aps = {}, []
+    for j in range(nord):
+        wc = blaze/(m0 + j)
+        d = rpix*wc
+        sols[j] = _Linear(wc - 0.5*npix*d, d)
+        aps.append(SimpleNamespace(length=npix))
+    return sols, aps
+
+
+def test_consistency_accepts_echelle_orders():
+    """Orders whose ranges and dispersions change by 3x are all consistent."""
+    sols, aps = _echelle()
+    assert check_consistency(sols, aps) == []
+
+
+def test_consistency_flags_a_wrong_echelle_order():
+    """An order solved at the wavelengths of the next order is flagged, and an
+    order with the right range but a wrong dispersion too."""
+    sols, aps = _echelle()
+    w = sols[8]
+    sols[8] = _Linear(sols[9].w0, sols[9].d)          # one order off
+    sols[14] = _Linear(sols[14].w0, 1.3*sols[14].d)   # dispersion 30% off
+    flagged = check_consistency(sols, aps)
+    assert sorted(flagged) == [8, 14]
+    assert w is not sols[8]
+
+
 def test_group_lamps_by_spectrum():
     """Frames with correlated spectra are one lamp; different spectra are not."""
     rng = np.random.default_rng(3)

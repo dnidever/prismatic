@@ -19,8 +19,14 @@ Features of each frame, after overscan subtraction:
   as bright as a flat, while sky lines are faint.
 - **brightness**: the 99th percentile level. Flats are the brightest smooth
   frames of a set.
-- **dominance**: share of the light in the brightest aperture. A standard
-  star puts most of the light in one fiber or slit.
+- **dominance**: share of the light in the brightest region across the
+  dispersion. A standard star puts most of the light in one fiber or slit.
+  A long-slit flat, or an echelle flat whose packed, curved orders blend
+  together when the image is collapsed, also has one dominant region; it is
+  told from a star by its **lit** fraction (a star lights a trace, under 30% of
+  the detector).
+- **dom_width**: width of the dominant region as a fraction of the
+  cross-dispersion axis (evidence only).
 
 The frames are judged as a set. The dispersion axis comes from a
 confidence-weighted vote over the lit frames. Flats are frames close to the
@@ -112,8 +118,12 @@ def frame_features(im, rn, axis=None, gain=1.0):
         while hi < c.size-1 and c[hi+1] > thr:
             hi += 1
         f['dominance'] = float(c[lo:hi+1].sum()/c.sum())
+        # width of that region as a fraction of the cross-dispersion axis
+        # (logged as evidence)
+        f['dom_width'] = float((hi - lo + 1)/c.size)
     else:
         f['dominance'] = 0.0
+        f['dom_width'] = 0.0
     return f
 
 
@@ -252,7 +262,7 @@ def _corr(a, b, maxlag=10):
 
 
 def classify_frames(images, exptimes=None, header_types=None, names=None, rn=None,
-                    log=None, overrides=None):
+                    log=None, overrides=None, maxstarlit=0.3):
     """Classify a set of overscan-subtracted frames.
 
     The frames are judged as a set (see the module docstring).  With a log,
@@ -276,6 +286,12 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
         The log.  Default None.
     overrides : dict, optional
         Frame name -> type; replaces the automatic type.  Default None.
+    maxstarlit : float, optional
+        Largest lit fraction of the detector for a frame whose light is in
+        one dominant region to count as one star (a standard).  A star lights
+        a trace, at most a few tenths of the detector even with sky in the
+        slit; a frame that lights more is a flat filling a long slit or the
+        packed orders of an echelle.  Default 0.3.
 
     Returns
     -------
@@ -362,7 +378,13 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
         for i in lit:
             f = feats[i]
             ev = {'lit': f['lit'], 'lineness': f['lineness'], 'p99': f['p99'],
-                  'dominance': f['dominance'], 'crs': f['crs'], 'exptime': exptimes[i]}
+                  'dominance': f['dominance'], 'dom_width': f.get('dom_width', 0.0),
+                  'crs': f['crs'], 'exptime': exptimes[i]}
+            # one dominant region lighting a small part of the detector: a
+            # single star; lighting much of it: a flat filling a long slit or
+            # the packed orders of an echelle (which blend into one region
+            # when the image is collapsed)
+            star = f['dominance'] > 0.5 and f['lit'] < maxstarlit
             L = f['lineness']
             fl = f['floor']
             ev['floor'] = fl
@@ -376,10 +398,10 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
                 types[i] = 'arc'
                 conf[i] = float(min(0.85, 0.5 + (L - 0.3) + 0.3*min(f['p99']/bmax, 1.0)))
                 ev['note'] = 'bright line forest ({:.0%} of the flat level)'.format(f['p99']/bmax)
-            elif L < 0.15 and f['p99'] > 0.25*bmax and f['dominance'] < 0.5:
+            elif L < 0.15 and f['p99'] > 0.25*bmax and not star:
                 types[i] = 'flat'
                 conf[i] = min(0.95, 0.5 + 0.45*(0.15 - L)/0.15)
-            elif f['dominance'] > 0.5 and L < 0.4:
+            elif star and L < 0.4:
                 types[i] = 'standard'
                 conf[i] = 0.6
             else:
@@ -441,7 +463,8 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
             same = (h == types[i]) or ({h, types[i]} <= {'science', 'standard'})
             if same:
                 conf[i] = min(0.99, conf[i] + 0.05)
-            elif conf[i] < 0.6:
+            elif conf[i] <= 0.6:
+                # a weak pixel call (60% or less) gives way to the header
                 if log is not None:
                     log.add('classify', names[i], h, confidence=0.6, evidence=evid[i],
                             source='header', note='pixels unclear ({:s}, {:.0%}); header used'.format(

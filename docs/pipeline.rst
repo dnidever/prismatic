@@ -13,7 +13,11 @@ The automatic pipeline
 4. **Detector.** The master bias, read noise from bias pairs, the dark rate (smooth
    part plus hot pixels) and the gain from flat pairs.
 5. **Setups.** Frames are grouped by shape and by how alike their flats' cross
-   profiles are.
+   profiles are. Arcs and science frames join the flat group they match
+   clearly best (correlation at least 0.5, and 0.1 better than any other);
+   otherwise they join the main group, the one with the most flats. A flat
+   group that no arc or science frame joins (an odd flat after a lamp change,
+   a twilight frame) is left out, with a warning.
 6. **Apertures.** The combined flat is traced into fibers or slits
    (see :doc:`tracing`).
 7. **Tilts.** For slits, the tilt of the lines of constant wavelength is measured
@@ -58,7 +62,14 @@ subtracted, are:
 ``p99``
     The brightness.
 ``dominance``
-    The light in the brightest aperture over the total.
+    The light in the brightest region across the dispersion over the total.
+    A standard star puts most of its light in one region. So do a long-slit
+    flat and an echelle flat, whose packed, curved orders blend together when
+    the image is collapsed; they are told from a star by ``lit``, since a star
+    lights a trace (under 30% of the detector) and these flats light much more.
+``dom_width``
+    The width of the dominant region as a fraction of the cross-dispersion
+    axis (evidence only).
 
 Rules turn these into bias, dark, flat, arc, science or standard, each with a
 confidence. Frames are then judged together:
@@ -72,7 +83,8 @@ confidence. Frames are then judged together:
 * flats must look like each other.
 
 Header types are compared last. When the pixels are clear, a disagreement is
-logged as a warning and the pixels win. When they are not, the header wins.
+logged as a warning and the pixels win. When they are not (a confidence of 60%
+or less), the header wins.
 
 The decision log
 ----------------

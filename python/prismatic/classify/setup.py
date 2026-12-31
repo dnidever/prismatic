@@ -3,7 +3,16 @@
 Frames of different shape never share a setup.  Within a shape, flats are
 grouped by their cross-dispersion profile (where the apertures are), and
 each arc and science frame joins the flat group whose profile it matches
-best.  Biases and darks are shared by every setup of the same shape.
+clearly best; a frame that matches no group well, or none clearly better
+than the others, joins the main group (the one with the most flats).  A flat group that gets
+no arc or science frame is not a setup: it is an odd flat (a lamp change,
+a twilight frame), and its flats are left out.  Biases and darks are shared
+by every setup of the same shape.
+
+Found on Magellan/FIRE (2026-12-30): one flat taken just after a lamp
+change started a group of its own, and the arcs, whose profiles hardly
+resemble any flat (correlations 0.15-0.3), all joined it by chance, leaving
+the science frames without arcs.
 """
 
 import numpy as np
@@ -13,15 +22,20 @@ from .frames import _corr
 __all__ = ['group_setups']
 
 
-def group_setups(types, feats, shapes, threshold=0.8, log=None, names=None):
+def group_setups(types, feats, shapes, threshold=0.8, margin=0.1, minscore=0.5, log=None,
+                 names=None):
     """Group frames into instrument setups from their pixels.
 
     Frames are first split by shape.  Within a shape, flats join the first
     group whose first flat's cross-dispersion profile correlates with
     theirs above `threshold` (lags up to 5 pixels), or start a new group.
     Each arc, science and standard frame then joins the flat group with
-    the best correlation to any of its flats.  Biases and darks of that
-    shape are put in every group.
+    the best correlation to any of its flats, if that correlation is at
+    least `minscore` and beats every other group by at least `margin`;
+    otherwise the match says nothing and it joins the main group (the group
+    with the most flats).  Flat groups that get no arc, science or
+    standard frame are dropped (unless every group would be), with a
+    warning.  Biases and darks of that shape are put in every group.
 
     Parameters
     ----------
@@ -35,6 +49,11 @@ def group_setups(types, feats, shapes, threshold=0.8, log=None, names=None):
         Image shape of each frame.
     threshold : float, optional
         Correlation above which two flats share a setup.  Default 0.8.
+    margin : float, optional
+        How much better than the next group a frame must match a group to
+        join it rather than the main group.  Default 0.1.
+    minscore : float, optional
+        Smallest best correlation that counts as a match.  Default 0.5.
     log : DecisionLog, optional
         If given, one ``'setup'`` entry is added per setup.  Default None.
     names : sequence of str, optional
@@ -66,6 +85,7 @@ def group_setups(types, feats, shapes, threshold=0.8, log=None, names=None):
         sets = [{'shape': shape, 'flat': g, 'arc': [], 'science': [], 'standard': [],
                  'bias': [i for i in idx if types[i] == 'bias'],
                  'dark': [i for i in idx if types[i] == 'dark']} for g in groups]
+        main = int(np.argmax([len(g) for g in groups]))
         for i in idx:
             t = types[i]
             if t not in ('arc', 'science', 'standard'):
@@ -74,10 +94,22 @@ def group_setups(types, feats, shapes, threshold=0.8, log=None, names=None):
                 k = 0
             else:
                 # arcs light the apertures sparsely; compare where light falls
-                score = [max(_corr(feats[i]['cross'], feats[j]['cross'], maxlag=5)
-                             for j in s['flat']) for s in sets]
-                k = int(np.argmax(score))
+                score = np.array([max(_corr(feats[i]['cross'], feats[j]['cross'], maxlag=5)
+                                      for j in s['flat']) for s in sets])
+                order = np.argsort(score)[::-1]
+                k = int(order[0])
+                if score[order[0]] < minscore or score[order[0]] - score[order[1]] < margin:
+                    # no group matches clearly: the main setup
+                    k = main
             sets[k][t].append(i)
+        used = [s for s in sets if s['arc'] or s['science'] or s['standard']]
+        if used and len(used) < len(sets):
+            for s in sets:
+                if s not in used and log is not None:
+                    log.warn('setup', 'flats', '{:d} flats match no arc or science frame '
+                             'better than the main setup; left out: {}'.format(
+                                 len(s['flat']), [names[i] for i in s['flat']]))
+            sets = used
         for k, s in enumerate(sets):
             if log is not None:
                 log.add('setup', 'setup{:d}'.format(len(setups)+1),
