@@ -22,7 +22,11 @@ The automatic pipeline
    (see :doc:`tracing`).
 7. **Tilts.** For slits, the tilt of the lines of constant wavelength is measured
    in the combined arc.
-8. **Wavelengths.** Arcs are combined per lamp. The lamp and line list that give
+8. **Wavelengths.** Arcs are combined per lamp. Two arcs are the same lamp if
+   their spectra correlate, or if most of the brightest lines of one are at
+   lines of the other (more than chance gives), which keeps exposures of very
+   different length together; such exposures are added, with cosmic rays
+   replaced. The lamp and line list that give
    the most significant blind solution seed the setup. The other apertures are
    transferred by cross-correlation (or solved blind if that is better), the
    other lamps' lines refine every solution, and solutions inconsistent with
@@ -115,7 +119,31 @@ worker processes, as well as running Doppler's fits in parallel. The frames
 are independent, and the workers' results and log entries are put back in
 frame order, so the products and the log are the same as with one process.
 Parallel extraction needs the ``fork`` start method, so it is used on Linux
-only; elsewhere the frames are extracted in turn.
+only; elsewhere the frames are extracted in turn. Each worker is held to one
+linear-algebra thread (with :mod:`threadpoolctl`, when installed), so the
+workers do not compete for the cores. On a Slurm cluster whose nodes have
+SMT (hyperthreads), ``-c N`` may give only N/2 physical cores and their
+sibling threads; ask for ``--threads-per-core=1`` so that each worker has a
+core of its own (on Tempest this nearly doubles the speed of ``-j 8``).
+
+Several steps take shortcuts that give the same answers as the direct
+computation (``tests/test_fastpaths.py`` checks each against it):
+
+* The cosmic-ray mask finds its candidates without median-filtering the
+  whole frame. A 5x5 median is never below the smallest of its five
+  column medians, and that cheap bound rules out most pixels.
+* The design matrix computes the trapezoid overlap of a sub-pixel with the
+  sample boxes only for sub-pixels that reach past a box edge (the others
+  lie in one box), and sums duplicate entries with a linear-time count.
+* Pixel-to-trace coordinates with a tilt use secant steps after the first
+  Newton step, starting from the grid point that found the pixel.
+* All the lines of a spectrum are fit together by one vectorized
+  Levenberg-Marquardt iteration (with an active set for the bounds). A fit
+  that does not converge, or fits poorly (reduced chi-square above 25,
+  where a blend can have several minima), is redone on its own as before.
+* The boxcar windows of the arc extraction are built once per setup and
+  reused for every lamp; the trace refinement fits use an analytic
+  Jacobian.
 
 Products
 --------

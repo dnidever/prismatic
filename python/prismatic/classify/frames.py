@@ -39,6 +39,7 @@ import numpy as np
 from scipy.ndimage import median_filter
 
 from ..detector import cosmic_ray_mask
+from ..detector.basics import local_median_at
 from ..tracing import dispersion_axis
 
 __all__ = ['frame_features', 'classify_frames', 'TYPES']
@@ -77,9 +78,13 @@ def frame_features(im, rn, axis=None, gain=1.0):
     """
     im = np.asarray(im, float)
     err = np.sqrt(rn**2 + np.maximum(im, 0)/gain)
-    med5 = median_filter(im, 5, mode='nearest')
-    cr = cosmic_ray_mask(im, err, median=med5)
-    clean = np.where(cr, med5, im)
+    # the 5x5 median is needed only at the cosmic rays (cosmic_ray_mask
+    # finds them without filtering the whole frame)
+    cr = cosmic_ray_mask(im, err)
+    clean = im.copy()
+    iy, ix = np.nonzero(cr)
+    if iy.size:
+        clean[iy, ix] = local_median_at(im, iy, ix, 5)
     base = np.median(clean[clean < np.percentile(clean, 50)]) if clean.size else 0.0
     litmask = clean - base > 10*rn
     f = {'median': float(np.median(clean)), 'p99': float(np.percentile(clean - base, 99)),

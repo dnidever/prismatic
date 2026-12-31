@@ -427,9 +427,9 @@ def extract(image, apertures, err=None, ivar=None, mask=None, method='joint',
     maxap : int, optional
         Largest number of apertures solved together.  Default is 12.
     components : list, optional
-        Design components from an earlier joint or optimal extraction with
-        the same apertures, image shape and settings (its
-        ``Extraction.components``).  They depend only on the apertures, so
+        Design components from an earlier extraction by the same method
+        (boxcar, or joint/optimal) with the same apertures, image shape and
+        settings (its ``Extraction.components``).  They depend only on the apertures, so
         reusing them skips the most expensive setup step when many frames
         are extracted with the same apertures.  Default None (built here).
 
@@ -463,13 +463,15 @@ def extract(image, apertures, err=None, ivar=None, mask=None, method='joint',
     if method == 'boxcar':
         return _boxcar(im, ivar, aps, ds=ds, oversample=oversample, window=window,
                        sky=sky, skypad=skypad, sky_bkspace=sky_bkspace,
-                       sky_udeg=sky_udeg, tile=tile, margin=margin, maxap=maxap)
+                       sky_udeg=sky_udeg, tile=tile, margin=margin, maxap=maxap,
+                       components=components)
 
     lengths = {i: ap.length for i, ap in enumerate(aps)}
     if components is not None:
         comps = list(components)
         nexp = len(aps)*(2 if sky else 1)
-        if len(comps) != nexp or any(c.aperture >= len(aps) for c in comps):
+        if len(comps) != nexp or any(c.aperture >= len(aps) for c in comps) \
+                or any(c.info.get('area') for c in comps):
             raise ValueError('components do not match the apertures and settings')
     else:
         comps = []
@@ -546,7 +548,7 @@ def _window(ap, window):
 
 
 def _boxcar(im, ivar, aps, ds=None, oversample=5, window=None, sky=False, skypad=0.0,
-            sky_bkspace=1.0, sky_udeg=0, tile=128, margin=16, maxap=12):
+            sky_bkspace=1.0, sky_udeg=0, tile=128, margin=16, maxap=12, components=None):
     """Boxcar extraction: area-weighted sums of the pixels inside a window.
 
     If sky=True the sky model is first fitted (inverse-variance weighted) to
@@ -577,12 +579,21 @@ def _boxcar(im, ivar, aps, ds=None, oversample=5, window=None, sky=False, skypad
         Degree of the sky across the aperture.  Default is 0.
     tile, margin, maxap : int, optional
         Solver tiling for the sky fit.  Defaults are 128, 16 and 12.
+    components : list, optional
+        The window (area) components of an earlier boxcar extraction with
+        the same apertures, shape and settings, to skip building them.
 
     Returns
     -------
     extraction : Extraction
         The spectra.  Its model is the sky model (zero without sky) and no
-        pixels are marked rejected.
+        pixels are marked rejected; ``components`` holds the window
+        components (``info['area']`` True) for reuse.
+
+    Raises
+    ------
+    ValueError
+        If `components` do not match the apertures.
     """
     shape = im.shape
     good = ivar > 0
@@ -608,10 +619,20 @@ def _boxcar(im, ivar, aps, ds=None, oversample=5, window=None, sky=False, skypad
         skymodel = res['model'].reshape(shape)
         sky_res = {c.aperture: (c, x) for c, x in zip(comps, res['x'])}
     sub = (im - skymodel).ravel()
+    if components is not None:
+        wcomps = list(components)
+        if len(wcomps) != len(aps) or not all(c.info.get('area') for c in wcomps):
+            raise ValueError('components do not match the apertures and settings')
+    else:
+        wcomps = []
+        for i, ap in enumerate(aps):
+            c = flux_component(ap, shape, index=i, ds=ds, order=0, oversample=oversample,
+                               profile=BoxcarProfile(*_window(ap, window)), area=True)
+            c.info['area'] = True
+            wcomps.append(c)
     spectra = []
     for i, ap in enumerate(aps):
-        c = flux_component(ap, shape, index=i, ds=ds, order=0, oversample=oversample,
-                           profile=BoxcarProfile(*_window(ap, window)), area=True)
+        c = wcomps[i]
         g = good.ravel()[c.rows]
         flux = np.bincount(c.cols, weights=c.vals*sub[c.rows]*g, minlength=c.n)
         fvar = np.bincount(c.cols, weights=c.vals**2*var.ravel()[c.rows]*g, minlength=c.n)
@@ -630,5 +651,7 @@ def _boxcar(im, ivar, aps, ds=None, oversample=5, window=None, sky=False, skypad
                                 cov, sky=skyv, wave=wave, meta={'kind': ap.kind}, width=c.info['width']))
     settings = dict(ds=ds, order=0, oversample=oversample, sky=sky, skypad=skypad,
                     sky_bkspace=sky_bkspace, sky_udeg=sky_udeg, window=window)
-    return Extraction(spectra, skymodel, im-skymodel, np.zeros(shape, bool), ivar,
-                      'boxcar', settings)
+    out = Extraction(spectra, skymodel, im-skymodel, np.zeros(shape, bool), ivar,
+                     'boxcar', settings)
+    out.components = wcomps
+    return out

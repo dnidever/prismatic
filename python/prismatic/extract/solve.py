@@ -71,15 +71,21 @@ def aperture_groups(components, joint=True):
     aps = sorted({c.aperture for c in components})
     rows = np.concatenate([c.rows for c in components])
     who = np.concatenate([np.full(c.rows.size, c.aperture) for c in components])
-    pairs = np.unique(np.column_stack([rows, who]), axis=0)
     neighbors = {a: set() for a in aps}
-    if pairs.shape[0]:
-        r = pairs[:, 0]
-        a = pairs[:, 1]
+    if rows.size:
+        # unique (row, aperture) pairs sorted by row then aperture, through
+        # one integer key (much faster than np.unique(..., axis=0))
+        rows = rows.astype(np.int64)
+        who = who.astype(np.int64)
+        base = int(who.max()) + 1
+        key = np.unique(rows*base + who)
+        r = key // base
+        a = key % base
         # consecutive entries with the same row are different apertures
         same = np.nonzero(r[1:] == r[:-1])[0]
         if same.size:
-            edges = np.unique(np.column_stack([a[same], a[same+1]]), axis=0)
+            ek = np.unique(a[same]*base + a[same+1])
+            edges = np.column_stack([ek // base, ek % base])
             # rows shared by 3+ apertures give non-adjacent pairs too
             for i, j in edges:
                 neighbors[int(i)].add(int(j))

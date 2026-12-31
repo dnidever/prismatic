@@ -17,6 +17,9 @@
 #SBATCH -p unsafe
 #SBATCH --requeue
 #SBATCH -c 8
+# one process per physical core: by default -c 8 gives 4 cores and their
+# SMT siblings, which halves the speed of each worker
+#SBATCH --threads-per-core=1
 #SBATCH --mem=32G
 #SBATCH -t 03:00:00
 #SBATCH -o /home/group/davidnidever/prismatic/bench.%A_%a.log

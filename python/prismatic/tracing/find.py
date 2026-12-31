@@ -871,10 +871,27 @@ def refine_traces(image, aps, err=None, chunk=25.0, niter=2, maxdeg=3):
                     m = (a0 + a1*ds_)*np.exp(-0.5*((u-c)/sig)**2)/(np.sqrt(2*np.pi)*sig) + b
                     return (v - m)*sw
 
+                def jac(p):
+                    """Analytic Jacobian of `resid` (samples x 5 parameters)."""
+                    a0, a1, c, sg, b = p
+                    sig = np.sqrt(sg**2 + w2/12.0)
+                    z = (u-c)/sig
+                    g = np.exp(-0.5*z*z)/(np.sqrt(2*np.pi)*sig)
+                    amp = a0 + a1*ds_
+                    J = np.empty((u.size, 5))
+                    J[:, 0] = g
+                    J[:, 1] = ds_*g
+                    J[:, 2] = amp*g*z/sig
+                    # d(sigma_total)/d(sg) = sg/sigma_total
+                    J[:, 3] = amp*g*(z*z - 1)/sig*(sg/sig)
+                    J[:, 4] = 1.0
+                    return -J*sw[:, None]
+
                 p0 = [tot/max(np.ptp(fp.s[sel]), 1.0), 0.0, 0.0, s0, 0.0]
                 try:
-                    r = least_squares(resid, p0, bounds=([-np.inf, -np.inf, -hw/2, 0.2, -np.inf],
-                                                         [np.inf, np.inf, hw/2, 3*hw, np.inf]),
+                    r = least_squares(resid, p0, jac=jac,
+                                      bounds=([-np.inf, -np.inf, -hw/2, 0.2, -np.inf],
+                                              [np.inf, np.inf, hw/2, 3*hw, np.inf]),
                                       x_scale='jac')
                 except Exception:
                     continue

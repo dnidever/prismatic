@@ -573,10 +573,20 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
             groups = group_lamps(s['arc'], feats)
             lamps = []
             for g in groups:
-                arc = combine([ims[i] for i in g], method='median' if len(g) > 2 else 'mean')
+                tg = [frames[i].exptime for i in g]
+                if len(g) > 1 and all(t and t > 0 for t in tg) and max(tg) > 1.2*min(tg):
+                    # one lamp at different exposures: add the counts
+                    from ..detector.basics import combine_exposures
+                    arc, nrej = combine_exposures([ims[i] for i in g], tg, rn=rn, gain=gain)
+                    aerr = _err(arc, rn*np.sqrt(len(g)), gain)
+                    log.add('arc_combine', names[g[0]], 'sum of {:d} exposures'.format(len(g)),
+                            evidence={'exptimes': [float(t) for t in tg], 'rejected': nrej})
+                else:
+                    arc = combine([ims[i] for i in g], method='median' if len(g) > 2 else 'mean')
+                    aerr = _err(arc, rn, gain)/np.sqrt(len(g))
                 lamps.append({'name': names[g[0]] + ('+{:d}'.format(len(g)-1) if len(g) > 1 else ''),
                               'frames': [names[i] for i in g], 'image': arc,
-                              'err': _err(arc, rn, gain)/np.sqrt(len(g)),
+                              'err': aerr,
                               'lineness': float(np.mean([feats[i]['lineness'] for i in g]))})
             if s['kind'] == 'slit':
                 # tilts from the lamp with the cleanest (most line-like) spectrum
@@ -584,8 +594,12 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
                 log.lap('arc_combine', tag)
                 _measure_tilts(lt['image'], lt['err'], aps, log, tag)
                 log.lap('tilts', tag)
+            wcomps = None
             for lamp in lamps:
-                lamp['aex'] = extract(lamp['image'], aps, err=lamp['err'], method='boxcar')
+                # the boxcar windows depend only on the apertures: build once
+                lamp['aex'] = extract(lamp['image'], aps, err=lamp['err'], method='boxcar',
+                                      components=wcomps)
+                wcomps = lamp['aex'].components
             log.lap('arc_extract', tag)
             prim = int(np.argmax([L['lineness'] for L in lamps]))
             if refs:
@@ -926,6 +940,30 @@ def _extract_one(i):
     return i, ex, cal, log.entries, time.perf_counter() - t0
 
 
+def _one_thread():
+    """Limit a worker process to one BLAS/OpenMP thread.
+
+    Each worker of the extraction pool would otherwise start as many
+    linear-algebra threads as there are cores, so ``nproc`` workers fight
+    over ``nproc**2`` threads.  Uses :mod:`threadpoolctl` when it is
+    installed and does nothing otherwise.
+
+    Notes
+    -----
+    The limit is kept in a module global so it lasts for the life of the
+    worker (the context manager would end it at once).
+    """
+    global _THREAD_LIMIT
+    try:
+        from threadpoolctl import threadpool_limits
+        _THREAD_LIMIT = threadpool_limits(1)
+    except Exception:       # threadpoolctl is optional
+        _THREAD_LIMIT = None
+
+
+_THREAD_LIMIT = None
+
+
 def _extract_frames(work, jobs, nproc=1):
     """Extract several frames, in parallel if asked and possible.
 
@@ -957,7 +995,8 @@ def _extract_frames(work, jobs, nproc=1):
     try:
         if nproc > 1 and len(jobs) > 1 and 'fork' in mp.get_all_start_methods() \
                 and sys.platform.startswith('linux'):
-            with mp.get_context('fork').Pool(min(nproc, len(jobs))) as pool:
+            with mp.get_context('fork').Pool(min(nproc, len(jobs)),
+                                             initializer=_one_thread) as pool:
                 return pool.map(_extract_one, jobs, chunksize=1)
         return [_extract_one(i) for i in jobs]
     finally:

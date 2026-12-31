@@ -56,8 +56,106 @@ def _corr(a, b, maxlag=10):
     return corr(a, b, maxlag=maxlag)
 
 
-def group_lamps(arc_idx, feats, minr=0.8):
-    """Group arc frames by lamp: frames whose spectra correlate are the same lamp.
+# line overlap above which two arcs are the same lamp (see group_lamps)
+MINOVERLAP = 0.35
+
+
+def _peaks(spec, n):
+    """Positions of the brightest local maxima of a spectrum.
+
+    Parameters
+    ----------
+    spec : array_like
+        Spectrum (NaN treated as 0).
+    n : int
+        Most peaks returned.
+
+    Returns
+    -------
+    numpy.ndarray
+        Positions (samples) of up to `n` local maxima more than 5 robust
+        sigma above the median, brightest first.
+    """
+    q = np.nan_to_num(np.asarray(spec, float))
+    q = q - np.median(q)
+    if q.size < 3:
+        return np.zeros(0)
+    d = np.diff(q)
+    sig = 1.4826*np.median(np.abs(d - np.median(d)))/np.sqrt(2)
+    i = np.arange(1, q.size-1)
+    c = i[(q[i] > q[i-1]) & (q[i] >= q[i+1]) & (q[i] > 5*max(sig, 1e-12))]
+    return c[np.argsort(q[c])[::-1][:n]].astype(float)
+
+
+def line_overlap(a, b, n=30, tol=1.5, maxlag=10, far=(30, 110)):
+    """How much more than by chance the brightest lines of two arcs coincide.
+
+    Two exposures of one lamp have their lines in the same places even
+    when their brightness differs so much (short exposures; saturated
+    lines in long ones) that their spectra correlate poorly.  The `n`
+    brightest peaks of one spectrum are looked for among the ``3n``
+    brightest of the other, within `tol` samples, at the best common
+    shift up to `maxlag`.  The share found by chance is measured the same
+    way in blocks of shifts within `far` (where no real match is
+    expected), and the
+    result is the excess over chance, ``(f - f0) / (1 - f0)``: about 0 for
+    unrelated spectra and 1 for the same lines.  The larger of the two
+    directions is returned.
+
+    Parameters
+    ----------
+    a, b : array_like
+        Spectra along the dispersion.
+    n : int, optional
+        Peaks tested.  Default 30.
+    tol : float, optional
+        Match distance in samples.  Default 1.5.
+    maxlag : float, optional
+        Largest shift tried, in samples.  Default 10.
+    far : tuple of float, optional
+        Range of shifts (both signs) that measures the chance level, in
+        blocks as wide as ``2*maxlag``.  Default (30, 110).
+
+    Returns
+    -------
+    float
+        The excess share (at most 1); 0 if either spectrum has fewer than
+        5 peaks.
+    """
+    near = np.arange(-maxlag, maxlag+0.01, 0.5)
+    cs = np.arange(far[0] + maxlag, far[1] - maxlag + 0.01, 2*maxlag)
+    if cs.size == 0:
+        cs = np.array([0.5*(far[0] + far[1])])
+    centers = np.concatenate([-cs, cs])
+    best = 0.0
+    for x, y in ((a, b), (b, a)):
+        pa, pb = _peaks(x, n), np.sort(_peaks(y, 3*n))
+        if pa.size < 5 or pb.size < 5:
+            return 0.0
+
+        def share(lag):
+            """Share of the peaks of x, shifted by lag, near a peak of y."""
+            xx = pa + lag
+            j = np.clip(np.searchsorted(pb, xx), 1, pb.size-1)
+            dmin = np.minimum(np.abs(pb[j]-xx), np.abs(pb[j-1]-xx))
+            return float(np.mean(dmin <= tol))
+
+        f = max(share(lag) for lag in near)
+        # chance level: the same best-of-the-block statistic over blocks
+        # of shifts as wide as `near`, centered away from zero
+        f0 = float(np.median([max(share(c+lag) for lag in near) for c in centers]))
+        if f0 < 1:
+            best = max(best, (f - f0)/(1 - f0))
+    return best
+
+
+def group_lamps(arc_idx, feats, minr=0.8, minoverlap=MINOVERLAP):
+    """Group arc frames by lamp.
+
+    Two frames are the same lamp if their spectra correlate (above `minr`)
+    or, failing that, if most of the brightest lines of one are at the
+    lines of the other (:func:`line_overlap` at least `minoverlap`): this
+    keeps exposures of one lamp of very different length together.
 
     Parameters
     ----------
@@ -68,16 +166,29 @@ def group_lamps(arc_idx, feats, minr=0.8):
         is used.
     minr : float, optional
         Correlation above which two frames are the same lamp.  Default 0.8.
+    minoverlap : float, optional
+        Line overlap (excess over chance, see :func:`line_overlap`) above
+        which two frames are the same lamp.  Default 0.35: on real arcs,
+        FIRE ThAr exposures of 10 to 42 s give 0.42-0.74, while different
+        lamps (M2FS ThAr and NeHgArXe), arcs shifted by flexure and random
+        spectra give at most 0.21.  A frame joins a group if it is like
+        any of its members.
 
     Returns
     -------
     list of list of int
         The groups, in order of first appearance.
     """
+    def same(i, j):
+        """True if frames i and j look like the same lamp."""
+        a, b = feats[i]['spec'], feats[j]['spec']
+        return _corr(a, b) > minr or line_overlap(a, b) >= minoverlap
+
     groups = []
     for i in arc_idx:
+        # a frame joins the first group with any member like it
         for g in groups:
-            if _corr(feats[i]['spec'], feats[g[0]]['spec']) > minr:
+            if any(same(i, j) for j in g):
                 g.append(i)
                 break
         else:

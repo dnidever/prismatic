@@ -110,9 +110,25 @@ def _sum_duplicates(rows, cols, vals, ncol):
     """
     if rows.size == 0:
         return rows, cols, vals
+    rows, cols, vals = rows.ravel(), cols.ravel(), vals.ravel()
+    # each row's entries usually span only a few columns: sum them with a
+    # bincount over (row, column - the row's first column), in linear time
+    nrow = int(rows.max()) + 1
+    cmin = np.full(nrow, np.iinfo(np.int64).max, dtype=np.int64)
+    np.minimum.at(cmin, rows, cols)
+    rel = cols - cmin[rows]
+    span = int(rel.max()) + 1
+    if nrow*span <= 4*rows.size + 1024:
+        key = rows*span + rel
+        nslot = nrow*span
+        v = np.bincount(key, weights=vals, minlength=nslot)
+        used = np.bincount(key, minlength=nslot) > 0
+        slot = np.nonzero(used)[0]
+        r = slot // span
+        return r, cmin[r] + slot % span, v[slot]
     key = rows*ncol + cols
     uniq, inv = np.unique(key, return_inverse=True)
-    v = np.bincount(inv.ravel(), weights=vals.ravel(), minlength=uniq.size)
+    v = np.bincount(inv.ravel(), weights=vals, minlength=uniq.size)
     return uniq//ncol, uniq % ncol, v
 
 
@@ -231,16 +247,15 @@ def flux_component(ap, shape, index=0, ds=None, order=0, oversample=5, profile=N
         if np.max(0.5*(sa+sb)) > np.min(width):
             raise ValueError('ds is smaller than a sub-pixel; raise oversample')
         k0 = np.searchsorted(edges, s, side='right')-1
+        fprev, fmid, fnext = _box_shares(edges, k0, s, sa, sb)
         rl, cl, vl = [], [], []
-        for dk in (-1, 0, 1):
+        for dk, frac in ((-1, fprev), (0, fmid), (1, fnext)):
             k = k0+dk
-            ok = (k >= 0) & (k < nsamp) & (w > 0)
+            ok = (k >= 0) & (k < nsamp) & (w > 0) & (frac > 0)
             kk = np.clip(k, 0, nsamp-1)
-            frac = _trap_cdf(edges[kk+1]-s, sa, sb) - _trap_cdf(edges[kk]-s, sa, sb)
-            ok &= frac > 0
             rl.append(rowloc[ok])
             cl.append(kk[ok])
-            vl.append((w*frac/norm[kk])[ok])
+            vl.append((w[ok]*frac[ok]/norm[kk[ok]]))
         rows, cols, vals = np.concatenate(rl), np.concatenate(cl), np.concatenate(vl)
     else:
         inside = (s >= 0) & (s <= L) & (w > 0)
@@ -324,6 +339,51 @@ def native_edges(ap, minfrac=0.3):
         if edges.size > 3 and edges[-1]-edges[-2] < minfrac*med:
             edges = np.delete(edges, -2)
     return edges
+
+
+def _box_shares(edges, k0, s, sa, sb):
+    """Shares of each sub-pixel in its own sample box and the two beside it.
+
+    A sub-pixel centered at `s`, whose sides project to lengths `sa` and
+    `sb` along s, covers a trapezoid of half-width ``p = (sa+sb)/2``.  Boxes
+    are at least ``p`` wide (:func:`flux_component` checks this), so a
+    sub-pixel overlaps at most its own box ``k0`` and one neighbor, and the
+    trapezoid CDF is needed only where it reaches past an edge of its box.
+    Elsewhere the shares are exactly 1 (own box) and 0, as the CDF gives.
+
+    Parameters
+    ----------
+    edges : ndarray
+        Box edges in s (pixels), increasing, length ``nsamp + 1``.
+    k0 : ndarray of int
+        Box of each sub-pixel center, ``searchsorted(edges, s, 'right') - 1``
+        (-1 before the first box, ``nsamp`` past the last).
+    s : ndarray
+        Sub-pixel centers along the trace, in pixels.
+    sa, sb : ndarray
+        Projected side lengths of the sub-pixels along s, in pixels.
+
+    Returns
+    -------
+    fprev, fmid, fnext : ndarray
+        Shares in boxes ``k0-1``, ``k0`` and ``k0+1``.  They sum to 1;
+        shares in boxes off the ends are dropped by the caller.
+    """
+    nsamp = edges.size-1
+    s, sa, sb = np.broadcast_arrays(s, sa, sb)
+    # left and right edge of the sub-pixel's own box (none off the ends)
+    left = np.where(k0 >= 0, edges[np.clip(k0, 0, nsamp)], -np.inf)
+    right = np.where(k0 < nsamp, edges[np.clip(k0+1, 0, nsamp)], np.inf)
+    p = 0.5*(sa+sb)
+    fl = np.zeros(s.shape)           # CDF at the left edge
+    fr = np.ones(s.shape)            # CDF at the right edge
+    m = (s-left) < p
+    if m.any():
+        fl[m] = _trap_cdf(left[m]-s[m], sa[m], sb[m])
+    m = (right-s) < p
+    if m.any():
+        fr[m] = _trap_cdf(right[m]-s[m], sa[m], sb[m])
+    return fl, fr-fl, 1.0-fr
 
 
 def _trap_cdf(t, a, b):

@@ -313,6 +313,63 @@ def combine(images, method='median', nsigma=4.0, scale=False):
     return np.where(n > 0, np.sum(st*ok, 0)/np.maximum(n, 1), m)
 
 
+def combine_exposures(images, exptimes, rn=0.0, gain=1.0, nsigma=5.0, slack=0.2):
+    """Add frames of different exposure times, rejecting cosmic rays.
+
+    For frames of one source (an arc lamp) taken with different
+    exposures, the sum of the counts uses all the light, where a median
+    would follow the middle exposure.  Cosmic rays are found against the
+    median count rate scaled to each frame's exposure and replaced by
+    that prediction.  Only upward outliers are rejected, by more than
+    ``nsigma`` errors plus ``slack`` of the prediction, so lamp
+    brightness changes and saturated lines are kept.
+
+    Parameters
+    ----------
+    images : sequence of array_like
+        Images of the same shape (ADU).
+    exptimes : sequence of float
+        Exposure time of each image (s); all > 0.
+    rn : float, optional
+        Read noise of one frame (ADU).  Default 0.
+    gain : float, optional
+        Gain (electrons per ADU).  Default 1.
+    nsigma : float, optional
+        Rejection threshold in errors.  Default 5.
+    slack : float, optional
+        Allowed fractional excess over the prediction.  Default 0.2.
+
+    Returns
+    -------
+    total : numpy.ndarray
+        The summed image (ADU in the total exposure ``sum(exptimes)``).
+    nrej : int
+        Number of pixels replaced.
+
+    Raises
+    ------
+    ValueError
+        If the numbers of images and exposure times differ, or an
+        exposure time is not positive.
+    """
+    st = np.array([np.asarray(i, float) for i in images])
+    t = np.asarray(exptimes, float)
+    if t.size != st.shape[0] or np.any(~(t > 0)):
+        raise ValueError('need one positive exposure time per image')
+    if st.shape[0] == 1:
+        return st[0].copy(), 0
+    rate = np.median(st/t[:, None, None], axis=0)
+    total = np.zeros(st.shape[1:])
+    nrej = 0
+    for im, ti in zip(st, t):
+        pred = rate*ti
+        sig = np.sqrt(rn**2 + np.maximum(pred, 0)/gain)
+        bad = (im - pred) > nsigma*sig + slack*np.abs(pred)
+        nrej += int(bad.sum())
+        total += np.where(bad, pred, im)
+    return total, nrej
+
+
 def read_noise(bias1, bias2):
     """Measure the read noise (ADU) from two bias frames.
 
@@ -408,6 +465,76 @@ def measure_gain(flat1, flat2, rn=0.0, nbins=20, minlevel=50.0):
     return float(1/c[0]), int(lit.sum())
 
 
+def local_median_at(image, iy, ix, size=5, chunk=200000):
+    """The ``size`` x ``size`` median of an image at chosen pixels only.
+
+    Gives the same values as ``scipy.ndimage.median_filter(image, size,
+    mode='nearest')`` at those pixels.
+
+    Parameters
+    ----------
+    image : numpy.ndarray
+        2D image.
+    iy, ix : ndarray of int
+        Row and column indices of the pixels.
+    size : int, optional
+        Odd window size.  Default 5.
+    chunk : int, optional
+        Pixels handled at a time, to bound the memory.  Default 200000.
+
+    Returns
+    -------
+    numpy.ndarray
+        Median at each pixel (float).
+    """
+    h = size // 2
+    pad = np.pad(np.asarray(image, float), h, mode='edge')
+    win = np.lib.stride_tricks.sliding_window_view(pad, (size, size))
+    n = size*size
+    out = np.empty(len(iy))
+    for i0 in range(0, len(iy), chunk):
+        w = win[iy[i0:i0+chunk], ix[i0:i0+chunk]].reshape(-1, n)
+        out[i0:i0+chunk] = np.partition(w, n//2, axis=1)[:, n//2]
+    return out
+
+
+def _median_candidates(im, thresh, frac=0.15):
+    """Pixels more than `thresh` above their 5x5 median.
+
+    The 5x5 median is never below the smallest of the five column medians
+    in its window: if it were, each column would hold at least 3 values
+    above it, 15 in all, but a median of 25 has only 12 values above it.
+    The bound costs two cheap 1D filters, and only the pixels it cannot
+    rule out need the full median.
+
+    Parameters
+    ----------
+    im : numpy.ndarray
+        2D image (float).
+    thresh : numpy.ndarray
+        Threshold per pixel (``inf`` where a pixel must not be flagged).
+    frac : float, optional
+        If more than this fraction of pixels survive the bound, the full
+        median filter is used instead.  Default 0.15.
+
+    Returns
+    -------
+    numpy.ndarray of bool
+        True where ``im - median_filter(im, 5, mode='nearest') > thresh``.
+    """
+    from scipy.ndimage import median_filter as mf, minimum_filter1d
+    low = minimum_filter1d(mf(im, size=(5, 1), mode='nearest'), 5, axis=1, mode='nearest')
+    maybe = (im - low) > thresh
+    if maybe.mean() > frac:
+        return (im - mf(im, 5, mode='nearest')) > thresh
+    iy, ix = np.nonzero(maybe)
+    cand = np.zeros(im.shape, bool)
+    if iy.size:
+        med = local_median_at(im, iy, ix, 5)
+        cand[iy, ix] = (im[iy, ix] - med) > thresh[iy, ix]
+    return cand
+
+
 def cosmic_ray_mask(image, err, nsigma=6.0, contrast=2.0, median=None):
     """Mark sharp positive outliers (cosmic rays) in a single frame.
 
@@ -440,14 +567,20 @@ def cosmic_ray_mask(image, err, nsigma=6.0, contrast=2.0, median=None):
 
     Notes
     -----
+    Without `median`, the 5x5 median is computed only where a cheap lower
+    bound on it (see :func:`_median_candidates`) cannot rule a pixel out;
+    the mask is the same.
+
     The local background is needed only at the candidates (pixels
     `nsigma` above the median), which are few, so it is computed there
     alone unless more than 2% of the pixels are candidates.
     """
     im = np.asarray(image, float)
-    med = median_filter(im, 5, mode='nearest') if median is None else median
     e = np.where(err > 0, err, np.inf)
-    cand = (im - med) > nsigma*e
+    if median is not None:
+        cand = (im - median) > nsigma*e
+    else:
+        cand = _median_candidates(im, nsigma*e)
     p = np.pad(im, 1, mode='edge')
     c = p[1:-1, 1:-1]
     pairs = [(p[1:-1, :-2], p[1:-1, 2:]), (p[:-2, 1:-1], p[2:, 1:-1]),

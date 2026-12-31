@@ -194,3 +194,43 @@ def test_group_lamps_by_spectrum():
     b = rng.uniform(0, 1, 500)**8
     feats = [{'spec': a}, {'spec': b}, {'spec': a*2 + rng.normal(0, 0.001, 500)}]
     assert group_lamps([0, 1, 2], feats) == [[0, 2], [1]]
+
+
+def test_group_lamps_exposure_levels_and_saturation():
+    """One lamp at four exposure levels (saturated long, noisy short) is one group."""
+    rng = np.random.default_rng(8)
+    x = np.arange(2000.0)
+
+    def lamp(centers, amps):
+        """Gaussian lines (sigma 1.3 samples) at `centers` with heights `amps`."""
+        return sum(a*np.exp(-0.5*((x-c)/1.3)**2) for c, a in zip(centers, amps))
+
+    c1, a1 = rng.uniform(20, 1980, 80), 10**rng.uniform(1, 4, 80)
+    c2, a2 = rng.uniform(20, 1980, 80), 10**rng.uniform(1, 4, 80)
+    spec = []
+    for t in (10.6, 21.2, 31.8, 42.4):
+        s = np.minimum(lamp(c1, a1)*t/10, 30000.0)          # long ones saturate
+        spec.append(s + rng.normal(0, 30, x.size))
+    spec.append(lamp(c2, a2)*3 + rng.normal(0, 30, x.size))  # another lamp
+    feats = [{'spec': s} for s in spec]
+    assert group_lamps(list(range(5)), feats) == [[0, 1, 2, 3], [4]]
+
+
+def test_combine_exposures_adds_counts_and_rejects_cosmic_rays():
+    """Frames of 10-40 s add up; cosmic rays go, saturated lines stay."""
+    from prismatic.detector.basics import combine_exposures
+    rng = np.random.default_rng(9)
+    rate = np.full((60, 80), 2.0)
+    rate[:, 40] = 3000.0                        # a bright line
+    ts = [10.0, 20.0, 30.0, 40.0]
+    ims = []
+    for t in ts:
+        im = rng.poisson(rate*t).astype(float)
+        im = np.minimum(im, 60000.0)            # the 30 and 40 s lines saturate
+        ims.append(im)
+    ims[1][10, 10] += 5000.0                    # cosmic ray
+    tot, nrej = combine_exposures(ims, ts, rn=3.0, gain=1.0)
+    assert nrej >= 1 and abs(tot[10, 10] - 200) < 60
+    assert abs(np.median(tot[:, :30]) - 200) < 10
+    # the saturated line is kept as observed, not replaced
+    assert np.allclose(tot[:, 40], sum(im[:, 40] for im in ims))

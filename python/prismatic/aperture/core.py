@@ -314,7 +314,7 @@ class Aperture:
         dx, dy = self.direction(s)
         return cx + u*dx, cy + u*dy
 
-    def to_trace(self, x, y, maxiter=30, tol=1e-8):
+    def to_trace(self, x, y, maxiter=30, tol=1e-8, s0=None):
         """Pixel coordinates (x, y) -> trace coordinates (s, u).
 
         Without a tilt this is :meth:`Centerline.project
@@ -331,6 +331,10 @@ class Aperture:
         tol : float, optional
            Convergence tolerance on the largest step in s (tilted case).
            Default is 1e-8.
+        s0 : array_like, optional
+           Starting values of s for the tilted case (broadcast with `x`),
+           e.g. from a grid that was mapped to pixels.  Default None: the
+           perpendicular projection.  Ignored without a tilt.
 
         Returns
         -------
@@ -340,13 +344,20 @@ class Aperture:
 
         Notes
         -----
-        In the tilted case the derivative is taken by central differences
-        with step 1e-3, steps are limited to 2 pixels, and s is kept within
-        [-10, length+10].
+        In the tilted case the first Newton step takes the derivative by
+        central differences with step 1e-3; later steps use the secant
+        through the last two iterates (one evaluation per step instead of
+        three), falling back to the previous derivative when the last step
+        was too small to give one.  Steps are limited to 2 pixels and s is
+        kept within [-10, length+10].
         """
-        s, u = self.centerline.project(x, y)
-        if self.tilt is None or s.size == 0:
-            return s, u
+        if self.tilt is not None and s0 is not None:
+            s = np.broadcast_to(np.asarray(s0, float),
+                                np.broadcast(np.asarray(x), np.asarray(y)).shape)
+        else:
+            s, u = self.centerline.project(x, y)
+            if self.tilt is None or s.size == 0:
+                return s, u
         shape = s.shape
         px = np.broadcast_to(np.asarray(x, float), shape).ravel()
         py = np.broadcast_to(np.asarray(y, float), shape).ravel()
@@ -375,17 +386,27 @@ class Aperture:
 
         h = 1e-3
         act = np.arange(s.size)
+        sprev = gprev = gp = None
         for it in range(maxiter):
             # iterate only the points not yet converged
             sa = s[act]
             gv = g(sa, act)
-            gp = (g(sa+h, act) - g(sa-h, act))/(2*h)
+            if gp is None:
+                gp = (g(sa+h, act) - g(sa-h, act))/(2*h)
+            else:
+                # secant through the last two iterates where it is defined
+                dsv = sa - sprev
+                ok = np.abs(dsv) > 1e-12
+                sec = (gv - gprev)/np.where(ok, dsv, 1.0)
+                gp = np.where(ok & (np.abs(sec) > 1e-12), sec, gp)
             gp = np.where(np.abs(gp) > 1e-12, gp, 1.0)
             step = np.clip(-gv/gp, -2.0, 2.0)
             s[act] = np.clip(sa+step, -10.0, L+10.0)
-            act = act[np.abs(step) >= tol]
+            keep = np.abs(step) >= tol
+            act = act[keep]
             if act.size == 0:
                 break
+            sprev, gprev, gp = sa[keep], gv[keep], gp[keep]
         cx, cy = self.centerline(s)
         dx, dy = self.direction(s)
         u = (px-cx)*dx + (py-cy)*dy
@@ -529,9 +550,12 @@ class Aperture:
         good = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
         if not np.any(good):
             return Footprint([], [], [], [], shape)
-        flat = np.unique(iy[good]*nx + ix[good])
+        flat, first = np.unique(iy[good]*nx + ix[good], return_index=True)
         iy, ix = np.divmod(flat, nx)
-        sp, up = self.to_trace(ix.astype(float), iy.astype(float))
+        # the grid point that first landed on each pixel is within a pixel
+        # of the answer: a good start for the tilted inversion
+        sguess = ss.ravel()[good][first]
+        sp, up = self.to_trace(ix.astype(float), iy.astype(float), s0=sguess)
         lo, hi = self.extent(np.clip(sp, 0, self.length))
         keep = (sp >= -endpad) & (sp <= self.length+endpad) & (up >= lo-pad) & (up <= hi+pad)
         return Footprint(iy[keep], ix[keep], sp[keep], up[keep], shape)
