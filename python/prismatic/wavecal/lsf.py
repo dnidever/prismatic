@@ -121,7 +121,8 @@ def gaussian_center(sigma, h, phases=(0.0, 0.2, 0.4, -0.2, -0.4)):
     Returns
     -------
     center : float
-        Mean fitted center minus the true center, in samples.
+        Mean fitted center minus the true center, in samples; 0.0 if the
+        fit failed at every phase.
     """
     from .lines import gauss_centroid, rough_fwhm
     hw = int(np.ceil(8*sigma)) + 4
@@ -135,8 +136,13 @@ def gaussian_center(sigma, h, phases=(0.0, 0.2, 0.4, -0.2, -0.4)):
         # weights of a bright arc line: Poisson errors from the line itself
         # over a faint background
         r = gauss_centroid(y, np.sqrt(np.clip(y, 0, None) + 1e-3), c, fw)
+        if r is None:
+            # the fit can fail for extreme trial profiles (e.g. while h1 is
+            # being solved for); that phase is left out
+            continue
         out.append(r.x[1] - hw - ph)
-    return float(np.mean(out))
+    # no phase could be fitted: no measurable shift
+    return float(np.mean(out)) if out else 0.0
 
 
 def _tie_h1(sigma, h, iters=3):

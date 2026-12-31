@@ -58,6 +58,34 @@ def _gauss_pix(x, amp, cen, sig, bg):
     return amp*0.5*(erf(a) - erf(b)) + bg
 
 
+def _gauss_pix_jac(x, amp, cen, sig, bg):
+    """Derivatives of :func:`_gauss_pix` with respect to its parameters.
+
+    Parameters
+    ----------
+    x : array_like
+        Pixel centers.
+    amp, cen, sig, bg : float
+        The parameters of :func:`_gauss_pix`.
+
+    Returns
+    -------
+    jac : ndarray
+        Shape ``(len(x), 4)``: d/d(amp), d/d(cen), d/d(sig), d/d(bg).
+    """
+    x = np.asarray(x, float)
+    r2 = np.sqrt(2)*sig
+    a = (x + 0.5 - cen)/r2
+    b = (x - 0.5 - cen)/r2
+    ea, eb = np.exp(-a*a), np.exp(-b*b)
+    j = np.empty((x.size, 4))
+    j[:, 0] = 0.5*(erf(a) - erf(b))
+    j[:, 1] = -amp/(np.sqrt(np.pi)*r2)*(ea - eb)
+    j[:, 2] = -amp/(np.sqrt(np.pi)*sig)*(a*ea - b*eb)
+    j[:, 3] = 1.0
+    return j
+
+
 def rough_fwhm(q, c):
     """Rough half-maximum width of a peak, used to set the line-fit window.
 
@@ -135,8 +163,12 @@ def gauss_centroid(q, e, c, fwhm):
         """Error-weighted residuals of the model for parameters p."""
         return (_gauss_pix(xx, *p) - yy)/ee
 
+    def jac(p):
+        """Analytic Jacobian of `resid` (rows: samples; columns: parameters)."""
+        return _gauss_pix_jac(xx, *p)/ee[:, None]
+
     try:
-        res = least_squares(resid, p0, bounds=bounds)
+        res = least_squares(resid, p0, jac=jac, bounds=bounds)
     except Exception:
         return None
     return res if res.success else None

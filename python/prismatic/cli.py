@@ -344,7 +344,7 @@ def build_parser():
     r.add_argument('--vacuum', action='store_true',
                    help='the line list is in vacuum wavelengths (default: air)')
     r.add_argument('-j', '--nproc', type=int, default=1, metavar='N',
-                   help='processes for the Doppler step (default: %(default)s)')
+                   help='processes for extracting the science frames (Linux) and for the Doppler step (default: %(default)s)')
     _add_override_options(r)
     _add_output_options(r)
 
@@ -447,7 +447,7 @@ def cmd_run(a):
     R = reduce(a.raw, linelist=None if a.no_wavelength else a.linelist,
                overrides=_overrides(a), outdir=a.outdir,
                solve_wavelength=not a.no_wavelength, doppler=a.doppler, air=not a.vacuum,
-               nproc=a.nproc, verbose=a.verbose)
+               nproc=a.nproc, verbose=a.verbose, progress=not a.quiet)
     if not a.quiet:
         print(R.summary())
         nwarn = sum(1 for e in R.log if e['decision'] == 'warning')

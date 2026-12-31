@@ -1,0 +1,37 @@
+{
+ "_about": "Real-data benchmark nights. Paths are relative to the data root (on Tempest /home/group/davidnidever/prismatic/data). See check.py for the keys.",
+ "m2fs_feb14": {
+  "_note": "Magellan M2FS LoRes (config 9), 108 fibers, NeHgArXe + ThAr; wavelengths ~3780-5930 A",
+  "raw": "m2fs_feb14/raw",
+  "linelists": ["m2fs_feb14/thar_list", "m2fs_feb14/nehgarxe_nist.txt"],
+  "doppler": true,
+  "types": {"r114[2-9]": "science", "r115[01]": "arc", "r1152": "flat"},
+  "max_setups": 1,
+  "main": {"kind": "fiber", "napertures": [106, 110], "nreliable_min": 95,
+           "wave_within": [3700, 6000], "min_frames": {"science": 8, "arc": 2}},
+  "min_stars": {"stack_.*": 60},
+  "max_minutes": 45
+ },
+ "fire_sub": {
+  "_note": "Magellan FIRE echelle, ut131223 afternoon calibrations + 4 RV-standard frames (HD219509 0114/0115, HD24331 0117/0118); NIST ThAr",
+  "raw": "fire_ut131223/sub/raw",
+  "linelists": ["fire_ut131223/thar_nir_nist.txt"],
+  "types": {"fire_00(8[89]|9[0-9])|fire_0100": "flat", "fire_010[1-4]": "arc",
+            "fire_010[5-9]": "dark", "fire_011[4578]": ["science", "standard"]},
+  "max_setups": 1,
+  "main": {"kind": "slit", "napertures": [17, 23], "nreliable_min": 12,
+           "wave_within": [8000, 25500], "min_frames": {"arc": 4, "science+standard": 4}},
+  "max_minutes": 30
+ },
+ "fire_ut131223": {
+  "_note": "The whole FIRE night: 100 frames, about 49 MC-halo giants, telluric A stars, twilights, 3 RV standards",
+  "raw": "fire_ut131223/raw",
+  "linelists": ["fire_ut131223/thar_nir_nist.txt"],
+  "types": {"fire_00(8[89]|9[0-9])|fire_0100": "flat", "fire_010[1-4]|fire_0113": "arc",
+            "fire_010[5-9]": "dark", "fire_011[4578]|fire_0186": ["science", "standard"]},
+  "max_setups": 2,
+  "main": {"kind": "slit", "napertures": [17, 23], "nreliable_min": 12,
+           "wave_within": [8000, 25500], "min_frames": {"arc": 10, "science+standard": 50}},
+  "max_minutes": 60
+ }
+}

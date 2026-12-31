@@ -203,11 +203,8 @@ def flux_component(ap, shape, index=0, ds=None, order=0, oversample=5, profile=N
     n = int(oversample)
     off = (np.arange(n)+0.5)/n - 0.5
     ox, oy = np.meshgrid(off, off)
-    xs = fp.ix[:, None] + ox.ravel()[None, :]
-    ys = fp.iy[:, None] + oy.ravel()[None, :]
-    s, u = ap.to_trace(xs, ys)
+    s, u, gs, gu, jac = _subpixel_trace(ap, fp, ox.ravel(), oy.ravel())
     sc = np.clip(s, 0, L)
-    gs, gu, jac = _gradients(ap, sc, u)
     # extent of each sub-pixel (side 1/n) projected on s and on u
     sa, sb = np.abs(gs[0])/n, np.abs(gs[1])/n
     ua, ub = np.abs(gu[0])/n, np.abs(gu[1])/n
@@ -398,6 +395,68 @@ def _gradients(ap, s, u, h=1e-3):
     gs = (dy/dsafe, -dx/dsafe)
     gu = (-pys/dsafe, pxs/dsafe)
     return gs, gu, np.abs(det)
+
+
+def _subpixel_trace(ap, fp, ox, oy, tol=1e-3, ncheck=256):
+    """Trace coordinates and map gradients of the sub-pixels of a footprint.
+
+    The pixel-to-trace map is solved exactly (Newton iteration, in
+    :meth:`Aperture.to_trace`) only at the pixel centers, which the
+    footprint already holds; each sub-pixel is then placed by the
+    first-order expansion ``s = s0 + (ds/dx) dx + (ds/dy) dy`` (and the
+    same for u) about its pixel center.  For sub-pixel offsets of at most
+    half a pixel the error is of order ``offset**2 * curvature``, far below
+    1e-3 pixels for real traces, and it is ``oversample**2`` times cheaper
+    than solving every sub-pixel.  As a safeguard, `ncheck` sub-pixels
+    spread over the footprint are also solved exactly, and if any differs
+    by more than `tol` the exact solution is used for all of them.
+
+    Parameters
+    ----------
+    ap : Aperture
+        The aperture.
+    fp : Footprint
+        Its pixels, with their exact trace coordinates ``fp.s`` and ``fp.u``.
+    ox, oy : ndarray
+        Sub-pixel offsets from the pixel center, in pixels (one per
+        sub-pixel, the same for every pixel).
+    tol : float, optional
+        Largest allowed error of the expansion, in pixels.  Default 1e-3.
+    ncheck : int, optional
+        Number of sub-pixels checked against the exact map.  Default 256.
+
+    Returns
+    -------
+    s, u : ndarray
+        Trace coordinates, shape ``(npix, nsub)``.
+    gs, gu : tuple of ndarray
+        (ds/dx, ds/dy) and (du/dx, du/dy), each broadcastable to that shape.
+    jac : ndarray
+        Absolute Jacobian determinant of (s, u) -> (x, y), broadcastable
+        to that shape.
+    """
+    L = ap.length
+    s0 = np.asarray(fp.s, float)
+    u0 = np.asarray(fp.u, float)
+    g_s, g_u, jac0 = _gradients(ap, np.clip(s0, 0, L), u0)
+    s = s0[:, None] + g_s[0][:, None]*ox[None, :] + g_s[1][:, None]*oy[None, :]
+    u = u0[:, None] + g_u[0][:, None]*ox[None, :] + g_u[1][:, None]*oy[None, :]
+    # check a spread of sub-pixels against the exact map
+    npix, nsub = s.shape
+    k = np.linspace(0, npix*nsub - 1, min(ncheck, npix*nsub)).astype(np.int64)
+    ip, isub = np.divmod(k, nsub)
+    se, ue = ap.to_trace(fp.ix[ip] + ox[isub], fp.iy[ip] + oy[isub])
+    inside = (se > 0) & (se < L)       # the ends are extrapolated: not compared
+    err = np.max(np.hypot(se - s[ip, isub], ue - u[ip, isub])[inside], initial=0.0)
+    if err > tol:
+        # strongly bent map: solve every sub-pixel exactly
+        xs = fp.ix[:, None] + ox[None, :]
+        ys = fp.iy[:, None] + oy[None, :]
+        s, u = ap.to_trace(xs, ys)
+        return (s, u) + _gradients(ap, np.clip(s, 0, L), u)
+    gs = (g_s[0][:, None], g_s[1][:, None])
+    gu = (g_u[0][:, None], g_u[1][:, None])
+    return s, u, gs, gu, jac0[:, None]
 
 
 def _profile_footprint(ap, shape, prof):

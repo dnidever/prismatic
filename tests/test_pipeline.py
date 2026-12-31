@@ -177,6 +177,31 @@ def test_reduce_fiber_night(fiber_night, tmp_path):
     assert os.path.exists(os.path.join(str(tmp_path), 'spec_' + sci[0].replace('.fits', '') + '.fits'))
     log = DecisionLog.read(os.path.join(str(tmp_path), 'decisions.json'))
     assert len(log) == len(R.log)
+    # the summary of main numbers, and the step times
+    with open(os.path.join(str(tmp_path), 'summary.json')) as f:
+        m = json.load(f)
+    assert m['setups'][0]['napertures'] == truth['naper']
+    assert m['setups'][0]['nreliable'] == truth['naper']
+    assert sorted(m['types'].values()) == sorted(truth['types'])
+    assert {'classify', 'apertures', 'extract'} <= set(m['timing'])
+    assert m['time_total'] > 0
+
+
+def test_parallel_extraction_matches_serial(fiber_night, slit_night):
+    """Frames extracted by worker processes give the same spectra and log."""
+    import sys
+    if not sys.platform.startswith('linux'):
+        pytest.skip('parallel extraction uses fork (Linux only)')
+    for d, truth in (fiber_night, slit_night):
+        R1 = reduce(d, linelist=truth['linelist'], nproc=1)
+        R2 = reduce(d, linelist=truth['linelist'], nproc=2)
+        assert sorted(R1.spectra) == sorted(R2.spectra)
+        for name in R1.spectra:
+            for a, b in zip(R1.spectra[name].spectra, R2.spectra[name].spectra):
+                assert np.array_equal(a.flux, b.flux, equal_nan=True)
+        strip = lambda log: [(e['step'], e['subject'], json.dumps(e['decision']))
+                             for e in log if e['step'] != 'timing']
+        assert strip(R1.log) == strip(R2.log)
 
 
 def test_reduce_slit_night_without_headers(slit_night):

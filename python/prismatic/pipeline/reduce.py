@@ -35,6 +35,8 @@ The steps, each recorded in the decision log:
 """
 
 import os
+import sys
+import time
 import json
 import numpy as np
 
@@ -45,7 +47,7 @@ from ..classify import classify_frames, group_setups
 from ..tracing import find_apertures
 from ..extract import extract
 from ..aperture import Aperture, ApertureSet, GaussianProfile
-from .log import DecisionLog
+from .log import DecisionLog, _plain
 
 __all__ = ['reduce', 'Reduction']
 
@@ -166,6 +168,12 @@ class Reduction:
             if stk:
                 out.append('  doppler: {:d} of {:d} stacked spectra are stars ({:d} stacks)'.format(
                     sum(int(np.sum(t['is_star'])) for t in stk), sum(len(t) for t in stk), len(stk)))
+        tm = self.log.timings()
+        if tm:
+            tot = sum(t for t, n in tm.values())
+            out.append('  time: {:.0f} s ('.format(tot) + ', '.join(
+                '{:s} {:.0f} s'.format(k, t) + (' x{:d}'.format(n) if n > 1 else '')
+                for k, (t, n) in list(tm.items())[:5]) + ')')
         warns = [e for e in self.log if e['decision'] == 'warning']
         if warns:
             out.append('  warnings: {:d}'.format(len(warns)))
@@ -173,10 +181,61 @@ class Reduction:
                 out.append('    {:s} {:s}: {:s}'.format(e['step'], str(e['subject']), e.get('note', '')))
         return '\n'.join(out)
 
+    def metrics(self):
+        """Collect the main numbers of the reduction in one plain dict.
+
+        Meant for checking a reduction against expectations (the real-data
+        benchmarks in ``benchmarks/``) and for quick comparisons between
+        runs, without reading the FITS products.
+
+        Returns
+        -------
+        dict
+            ``'nframes'``; ``'types'`` (frame name -> type); ``'setups'``, a
+            list with one dict per setup: ``kind``, ``napertures``,
+            ``nsolutions``, ``nreliable``, ``wave_range`` (smallest and
+            largest wavelength of the reliable solutions, or None) and the
+            frame names of its ``flat``, ``arc``, ``science`` and
+            ``standard`` frames; ``'stacks'`` (stack name -> frames);
+            ``'stars'`` (spectrum set name -> number of stars, number of
+            spectra); ``'nwarnings'``; ``'timing'`` (step -> total seconds)
+            and ``'time_total'`` (seconds).
+        """
+        names = [f.name for f in self.frames]
+        m = {'nframes': len(self.frames),
+             'types': {n: t for n, t in zip(names, self.types)}, 'setups': []}
+        for k, s in enumerate(self.setups):
+            aps = s.get('apertures')
+            sols = s.get('solutions', {}) or {}
+            rel = [j for j, v in sols.items() if v is not None and v.meta.get('reliable')]
+            # wavelength range of each reliable aperture, from the log
+            tag = 'setup{:d}'.format(k+1)
+            lo, hi = [], []
+            for j in rel:
+                e = self.log.last('wavecal', '{:s}/ap{}'.format(tag, j))
+                if e is not None and isinstance(e['decision'], list) and len(e['decision']) == 2:
+                    lo.append(min(e['decision']))
+                    hi.append(max(e['decision']))
+            m['setups'].append({
+                'kind': s.get('kind'), 'napertures': 0 if aps is None else len(aps),
+                'nsolutions': len(sols), 'nreliable': len(rel),
+                'wave_range': [float(min(lo)), float(max(hi))] if lo else None,
+                **{key: [names[i] for i in s.get(key, [])]
+                   for key in ('flat', 'arc', 'science', 'standard')}})
+        m['stacks'] = {n: list(d['frames']) for n, d in self.stacks.items()}
+        m['stars'] = {n: [int(np.sum(t['is_star'])), len(t)] for n, t in self.stars.items()
+                      if len(t)}
+        m['nwarnings'] = sum(1 for e in self.log if e['decision'] == 'warning')
+        tm = self.log.timings()
+        m['timing'] = {k: round(t, 1) for k, (t, n) in tm.items()}
+        m['time_total'] = round(sum(t for t, n in tm.values()), 1)
+        return m
+
     def write(self, outdir, overwrite=True):
         """Write the decision log, the frame table, apertures and spectra.
 
-        Files written to `outdir`: ``decisions.json``, ``frames.ecsv``,
+        Files written to `outdir`: ``decisions.json``, ``summary.json``
+        (:meth:`metrics`), ``frames.ecsv``,
         ``apertures_setup<k>.fits`` and ``lsf_setup<k>.fits`` per setup,
         ``skysub_<frame>.fits`` for each calibrated (fiber) frame,
         ``spec_<frame>.fits`` for each extracted frame,
@@ -193,6 +252,8 @@ class Reduction:
         """
         os.makedirs(outdir, exist_ok=True)
         self.log.write(os.path.join(outdir, 'decisions.json'))
+        with open(os.path.join(outdir, 'summary.json'), 'w') as f:
+            json.dump(_plain(self.metrics()), f, indent=1)
         self.frame_table().write(os.path.join(outdir, 'frames.ecsv'), overwrite=overwrite)
         for k, s in enumerate(self.setups):
             aps = s.get('apertures')
@@ -285,7 +346,8 @@ def _err(im, rn, gain):
 
 
 def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=True,
-           max_overscan_frames=12, doppler=False, air=True, nproc=1, verbose=False):
+           max_overscan_frames=12, doppler=False, air=True, nproc=1, verbose=False,
+           progress=None):
     """Reduce a directory (or list) of raw frames with no configuration.
 
     Parameters
@@ -320,9 +382,15 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
         The line list wavelengths are in air (used by the Doppler step).
         Default True.
     nproc : int, optional
-        Processes for the Doppler step.  Default 1.
+        Processes for the extraction of the science frames (Linux only;
+        elsewhere they are extracted in turn) and for the Doppler step.
+        Default 1.
     verbose : bool, optional
         Print the summary at the end.  Default False.
+    progress : bool, optional
+        Print each step's time to standard error as it ends.  Default None
+        (the same as `verbose`).  The times are always kept in the log
+        (step ``'timing'``; totals from ``R.log.timings()``).
 
     Returns
     -------
@@ -342,6 +410,7 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
     """
     R = Reduction()
     log = R.log
+    log.progress = verbose if progress is None else bool(progress)
     overrides = dict(overrides or {})
     frames = read_frames(source)
     if not frames:
@@ -371,6 +440,7 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
     for f in frames:
         ims.append(subtract_overscan(f.data, sec) if f.shape == bright.shape else f.data.copy())
         f.release()
+    log.lap('ingest', 'all')
     rn0 = sec['noise'] if sec['noise'] else None
     if rn0 is None:
         # assembled exposures: their overscans were removed per amplifier
@@ -384,6 +454,7 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
         ims, exptimes=[f.exptime for f in frames], header_types=[f.header_type for f in frames],
         names=names, rn=rn0, log=log, overrides=ftypes)
     R.types, R.confidence = types, conf
+    log.lap('classify', 'all')
     idx = {t: [i for i, x in enumerate(types) if x == t] for t in
            ('bias', 'dark', 'flat', 'arc', 'science', 'standard')}
 
@@ -452,6 +523,7 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
                     note='no flat pair and no header gain; errors are approximate')
     det.update({'readnoise': rn, 'gain': gain, 'dark_rate': dark_rate})
     R.detector = det
+    log.lap('detector', 'all')
 
     # --- 4. setups -----------------------------------------------------------------
     setups = group_setups(types, feats, [im.shape for im in ims], log=log, names=names)
@@ -468,6 +540,7 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
                               'source': ll if isinstance(ll, str) else 'array'})
     elif solve_wavelength:
         log.add('wavecal', 'linelist', 'none given: wavelengths not solved', source='default')
+    log.lap('setups', 'all')
 
     # --- 5. per setup ----------------------------------------------------------------
     for k, s in enumerate(setups):
@@ -484,6 +557,7 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
         aps.meta['origin'] = list(det['origin'])
         s['apertures'] = aps
         s['master_flat'] = flat
+        log.lap('apertures', tag)
         log.add('apertures', tag, '{:d} {:s}s'.format(len(aps), s['kind']),
                 evidence={k2: v for k2, v in aps.meta.items() if np.isscalar(v)})
         if len(aps) == 0:
@@ -507,15 +581,19 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
             if s['kind'] == 'slit':
                 # tilts from the lamp with the cleanest (most line-like) spectrum
                 lt = max(lamps, key=lambda L: L['lineness'])
+                log.lap('arc_combine', tag)
                 _measure_tilts(lt['image'], lt['err'], aps, log, tag)
+                log.lap('tilts', tag)
             for lamp in lamps:
                 lamp['aex'] = extract(lamp['image'], aps, err=lamp['err'], method='boxcar')
+            log.lap('arc_extract', tag)
             prim = int(np.argmax([L['lineness'] for L in lamps]))
             if refs:
                 sols, info = solve_lamps(lamps, refs, aps, log=log, tag=tag)
                 s['solutions'] = sols
                 if info['primary'] is not None:
                     prim = info['primary']
+                log.lap('wavecal', tag)
             s['lamps'] = [{k: v for k, v in L.items() if k in ('name', 'frames')} for L in lamps]
             s['arc_used'] = [names.index(n) for n in lamps[prim]['frames']]
             s['master_arc'] = lamps[prim]['image']
@@ -526,6 +604,7 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
                 s['lsf'] = fit_lsf(aex, log=log, name=tag)
             except Exception as e:
                 log.warn('lsf', tag, 'LSF not measured: {}'.format(e))
+            log.lap('lsf', tag)
         else:
             log.warn('wavecal', tag, 'no arc frames')
         # fiber throughputs from the flat, now that wavelengths are known
@@ -539,38 +618,30 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
             s['throughput'] = fiber_throughput(fex)
             log.add('flat', tag, 'fiber throughputs',
                     evidence={'median': [float(np.nanmedian(x)) for x in s['throughput']]})
-        # science and standards
-        for i in s['science'] + s['standard']:
-            im = ims[i]
-            err = _err(im, rn, gain)
-            try:
-                if s['kind'] == 'slit':
-                    ex = _extract_slits(im, err, aps, log, names[i])
-                else:
-                    comps = s.get('components') if im.shape == flat.shape else None
-                    ex = extract(im, aps, err=err, method='joint', components=comps)
-                    # second pass with errors from the model: errors from the
-                    # data weight low pixels up and bias faint fluxes low
-                    model = ex.model + np.where(ex.model != 0, 0.0, np.median(im))
-                    ex = extract(im, aps, err=_err(model, rn, gain), method='joint',
-                                 components=ex.components)
-                    s['components'] = ex.components
+            log.lap('flat', tag)
+        # science and standards: each frame is independent, so they are
+        # extracted in parallel when nproc > 1 (see _extract_frames)
+        jobs = list(s['science'] + s['standard'])
+        comps = s.get('components')
+        work = {'ims': ims, 'names': names, 'types': types, 'aps': aps, 'kind': s['kind'],
+                'flat_shape': flat.shape, 'components': comps, 'rn': rn, 'gain': gain,
+                'throughput': s.get('throughput'), 'sky_idx': overrides.get('sky_fibers')}
+        for i, ex, cal, entries, dt in _extract_frames(work, jobs, nproc):
+            log.entries.extend(entries)
+            if ex is not None:
                 R.spectra[names[i]] = ex
-                log.add('extract', names[i], ex.method,
-                        evidence={'napertures': len(ex), 'rejected_pixels': int(ex.rejected.sum())})
-                if s['kind'] == 'fiber' and types[i] == 'science' and len(aps) >= 3:
-                    from ..calib import flatfield_and_sky
-                    sky_idx = overrides.get('sky_fibers')
-                    R.calibrated[names[i]], used = flatfield_and_sky(
-                        ex.spectra, s['throughput'], sky_idx=sky_idx, log=log, name=names[i])
-            except Exception as e:      # keep going: one bad frame must not stop the night
-                log.warn('extract', names[i], 'extraction failed: {}'.format(e))
+            if cal is not None:
+                R.calibrated[names[i]] = cal
+            log._record('extract', names[i], dt)
+        log._tlap = time.perf_counter()
         R.setups.append(s)
     # --- 7. stacks: exposures of one field combined ------------------------------
     _make_stacks(R)
+    log.lap('stack', 'all')
     # --- 8. Doppler: stars, velocities and stellar parameters -------------------
     if doppler:
         _run_doppler(R, air=air, nproc=nproc)
+        log.lap('doppler', 'all')
     if outdir is not None:
         R.write(outdir)
     if verbose:
@@ -799,6 +870,98 @@ def _linelists(linelist):
             (isinstance(linelist[0], str) or np.ndim(linelist[0]) > 0):
         return list(linelist)
     return [linelist]
+
+
+_WORK = {}
+
+
+def _extract_one(i):
+    """Extract one science or standard frame (the work of one process).
+
+    Reads what it needs from the module-level ``_WORK`` dict that
+    :func:`_extract_frames` fills in before the worker processes start (with
+    the ``fork`` start method the images are shared, not copied).
+
+    Parameters
+    ----------
+    i : int
+        Index of the frame.
+
+    Returns
+    -------
+    tuple
+        ``(i, extraction, calibrated, log entries, seconds)``.  The
+        extraction is None if it failed (the entries then hold the
+        warning) and ``calibrated`` is the flat-fielded, sky-subtracted
+        spectra of a fiber science frame, else None.
+    """
+    w = _WORK
+    t0 = time.perf_counter()
+    log = DecisionLog()
+    name = w['names'][i]
+    im = w['ims'][i]
+    rn, gain = w['rn'], w['gain']
+    err = _err(im, rn, gain)
+    ex = cal = None
+    try:
+        if w['kind'] == 'slit':
+            ex = _extract_slits(im, err, w['aps'], log, name)
+        else:
+            comps = w['components'] if im.shape == w['flat_shape'] else None
+            ex = extract(im, w['aps'], err=err, method='joint', components=comps)
+            # second pass with errors from the model: errors from the
+            # data weight low pixels up and bias faint fluxes low
+            model = ex.model + np.where(ex.model != 0, 0.0, np.median(im))
+            ex = extract(im, w['aps'], err=_err(model, rn, gain), method='joint',
+                         components=ex.components)
+        log.add('extract', name, ex.method,
+                evidence={'napertures': len(ex), 'rejected_pixels': int(ex.rejected.sum())})
+        if w['kind'] == 'fiber' and w['types'][i] == 'science' and len(w['aps']) >= 3:
+            from ..calib import flatfield_and_sky
+            cal, used = flatfield_and_sky(ex.spectra, w['throughput'], sky_idx=w['sky_idx'],
+                                          log=log, name=name)
+    except Exception as e:      # keep going: one bad frame must not stop the night
+        log.warn('extract', name, 'extraction failed: {}'.format(e))
+        ex = cal = None
+    return i, ex, cal, log.entries, time.perf_counter() - t0
+
+
+def _extract_frames(work, jobs, nproc=1):
+    """Extract several frames, in parallel if asked and possible.
+
+    Parallel extraction uses worker processes started with ``fork`` (so
+    the images are not copied); where ``fork`` is not available (macOS
+    and Windows default to ``spawn``) or with one frame or one process,
+    the frames are extracted in turn.  Results come back in the order of
+    `jobs` either way, so the log is the same.
+
+    Parameters
+    ----------
+    work : dict
+        Everything the extraction needs: ``ims``, ``names``, ``types``,
+        ``aps``, ``kind``, ``flat_shape``, ``components``, ``rn``,
+        ``gain``, ``throughput`` and ``sky_idx``.
+    jobs : list of int
+        Indices of the frames to extract.
+    nproc : int, optional
+        Number of processes.  Default 1.
+
+    Returns
+    -------
+    list of tuple
+        The :func:`_extract_one` results, in the order of `jobs`.
+    """
+    import multiprocessing as mp
+    _WORK.clear()
+    _WORK.update(work)
+    try:
+        if nproc > 1 and len(jobs) > 1 and 'fork' in mp.get_all_start_methods() \
+                and sys.platform.startswith('linux'):
+            with mp.get_context('fork').Pool(min(nproc, len(jobs))) as pool:
+                return pool.map(_extract_one, jobs, chunksize=1)
+        return [_extract_one(i) for i in jobs]
+    finally:
+        _WORK.clear()
 
 
 def _extract_slits(im, err, aps, log, name):

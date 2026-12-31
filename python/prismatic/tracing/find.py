@@ -258,11 +258,13 @@ def find_peaks1d(p, nsigma=5.0, rel=0.02, bgsize=None):
     return np.array(pos), np.array(hts), np.array(sig)
 
 
-def find_edges1d(p, nsigma=5.0, rel=0.1):
+def find_edges1d(p, nsigma=5.0, rel=0.1, minjump=None, plateau=5, mindist=3):
     """Find the rising and falling edges of a flat-topped profile.
 
     Edges are local extremes of the gradient above
-    ``max(nsigma*local noise, rel*steepest gradient)``.
+    ``max(nsigma*local noise, rel*steepest gradient)``.  With `minjump`,
+    an edge must also be a step of at least that fraction of the level on
+    its bright side, measured over `plateau` pixels on each side.
 
     Parameters
     ----------
@@ -273,6 +275,19 @@ def find_edges1d(p, nsigma=5.0, rel=0.1):
         Default 5.0.
     rel : float, optional
         Detection threshold relative to the steepest gradient.  Default 0.1.
+    minjump : float, optional
+        Smallest step, as a fraction of the brighter side's level, for an
+        edge to count.  Default None (no such test).  A test relative to the
+        local level, unlike `rel`, keeps the edges of faint slits or
+        orders in a flat whose brightness varies a lot across the profile
+        (e.g. an echelle's blue orders), while dust, fringes and ripples
+        on a slit's top (steps of a few percent) are still ignored.
+    plateau : int, optional
+        Pixels on each side of an edge, beyond its blur, used for the
+        `minjump` levels.  Default 5.
+    mindist : int, optional
+        Of edges of the same sign closer than this (pixels), only the
+        steepest is kept.  Default 3.
 
     Returns
     -------
@@ -296,13 +311,32 @@ def find_edges1d(p, nsigma=5.0, rel=0.1):
     local = np.maximum(local, _noise(p)*np.sqrt(2))
     gmax = np.max(np.abs(g))
     thresh = np.maximum(nsigma*local, rel*gmax)
+    n = p.size
     out = []
     for sign in (1, -1):
         h = sign*g
         i = np.arange(1, h.size-1)
         cand = i[(h[i] > h[i-1]) & (h[i] >= h[i+1]) & (h[i] > thresh[i])]
+        # one edge can give two gradient peaks a pixel or two apart (noise
+        # on a blurred edge): keep the strongest within `mindist`, or the
+        # edge is linked into two competing chains that break each other
+        if cand.size > 1:
+            keep = []
+            for c in cand[np.argsort(-h[cand])]:
+                if all(abs(c - k) >= mindist for k in keep):
+                    keep.append(c)
+            cand = np.sort(np.array(keep))
         pos = []
         for c in cand:
+            if minjump is not None:
+                # levels just beyond the blur on each side of the edge
+                lo_side = p[max(c-1-plateau, 0):max(c-1, 1)]
+                hi_side = p[min(c+2, n-1):min(c+2+plateau, n)]
+                if lo_side.size and hi_side.size:
+                    a1, a2 = np.median(lo_side), np.median(hi_side)
+                    top = max(a1, a2)
+                    if top <= 0 or abs(a2 - a1) < minjump*top:
+                        continue
             a, b, d = h[c-1], h[c], h[c+1]
             den = a - 2*b + d
             off = 0.5*(a-d)/den if den < 0 else 0.0
@@ -907,13 +941,16 @@ def refine_traces(image, aps, err=None, chunk=25.0, niter=2, maxdeg=3):
 
 # --- slits -------------------------------------------------------------------------
 
-def find_slits(work, axis='x', nbin=None, nsigma=5.0, rel=0.1, minfrac=0.1, maxgap=3,
-               edgedeg=2, image=None, err=None):
+def find_slits(work, axis='x', nbin=None, nsigma=5.0, rel=0.01, minfrac=0.1, maxgap=3,
+               edgedeg=2, image=None, err=None, minjump=0.3):
     """Find slits (pairs of rising and falling edges) in a flat.
 
-    Rising and falling edges are linked into chains; each rising chain is
-    paired with the nearest falling chain above it that has no other rising
-    edge in between.
+    Rising and falling edges are linked into chains; each rising chain,
+    longest first, is paired with the nearest falling chain above it that
+    has no other rising edge in between (only rising chains seen over at
+    least half of the pair's columns count, so short spurious chains, such
+    as steps from absorption lines in an echelle flat, cannot block a real
+    slit).
 
     Parameters
     ----------
@@ -922,11 +959,16 @@ def find_slits(work, axis='x', nbin=None, nsigma=5.0, rel=0.1, minfrac=0.1, maxg
     axis : {'x', 'y'}, optional
         The dispersion axis of the original image.  Default 'x'.
     nbin : int, optional
-        Columns per bin.  Default None (about 1% of the length, 3 to 25).
+        Columns per bin.  Default None (0.4% of the length, 3 to 25).
     nsigma : float, optional
         Edge detection threshold in noise units.  Default 5.0.
     rel : float, optional
-        Edge detection threshold relative to the steepest edge.  Default 0.1.
+        Edge detection threshold relative to the steepest edge.  Default
+        0.01 (a guard against noise only: the brightness of flats can vary
+        by 100x between slits or echelle orders).
+    minjump : float, optional
+        An edge must be a step of at least this fraction of the level on
+        its bright side (see :func:`find_edges1d`).  Default 0.3.
     minfrac : float, optional
         Shortest chain kept, as a fraction of the bins.  Default 0.1.
     maxgap : int, optional
@@ -946,11 +988,13 @@ def find_slits(work, axis='x', nbin=None, nsigma=5.0, rel=0.1, minfrac=0.1, maxg
     """
     ny, nx = work.shape
     if nbin is None:
-        nbin = int(np.clip(nx//100, 3, 25))
+        # narrow bins: a curved edge is smeared by its slope times the bin
+        # width (echelle orders slope by ~0.3 near the detector edges)
+        nbin = int(np.clip(nx//250, 3, 25))
     cols, prof = binned_profiles(work, nbin)
     rise, fall = [], []
     for p in prof:
-        r, f = find_edges1d(p, nsigma=nsigma, rel=rel)
+        r, f = find_edges1d(p, nsigma=nsigma, rel=rel, minjump=minjump)
         rise.append(r)
         fall.append(f)
     minpts = max(3, int(minfrac*len(cols)))
@@ -958,7 +1002,11 @@ def find_slits(work, axis='x', nbin=None, nsigma=5.0, rel=0.1, minfrac=0.1, maxg
     fch = link_peaks(cols, fall, 1.5, maxgap=maxgap, minpts=minpts)
     slits = []
     usedf = set()
-    for ri, r in enumerate(rch):
+    # long chains first: a short spurious chain (a step inside a slit, an
+    # edge split in two by curvature within a bin) must not take the place
+    # of a real edge
+    for ri in sorted(range(len(rch)), key=lambda i: -len(rch[i]['col'])):
+        r = rch[ri]
         best, bestd = None, np.inf
         for fi, f in enumerate(fch):
             if fi in usedf:
@@ -969,13 +1017,17 @@ def find_slits(work, axis='x', nbin=None, nsigma=5.0, rel=0.1, minfrac=0.1, maxg
             d = np.median(f['pos'][ib] - r['pos'][ia])
             if d <= 1.0 or d >= bestd:
                 continue
-            # no other rising edge between them
+            # no other rising edge between them, counting only edges seen
+            # over at least half of the columns the pair shares
             between = False
             for rj, r2 in enumerate(rch):
                 if rj == ri:
                     continue
-                c2, ja, jb = np.intersect1d(r['col'], r2['col'], return_indices=True)
-                if c2.size and 0 < np.median(r2['pos'][jb] - r['pos'][ja]) < d:
+                c2, ja, jb = np.intersect1d(common, r2['col'], return_indices=True)
+                if c2.size < 0.5*common.size:
+                    continue
+                ka = np.searchsorted(r['col'], c2)
+                if 0 < np.median(r2['pos'][jb] - r['pos'][ka]) < d:
                     between = True
                     break
             if not between:

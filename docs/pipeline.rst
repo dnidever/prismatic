@@ -102,6 +102,21 @@ source (``auto``, ``header``, ``override`` or ``default``)::
 ``DecisionLog.read`` save and restore it, and ``R.log.to_table()`` gives an astropy
 table.
 
+Every step is also timed. The times are log entries of step ``timing``
+(left out of ``R.log.summary()``), and ``R.log.timings()`` totals them by step.
+``prismatic run`` prints each step's time as it ends, so a long night shows
+how far it has got; from Python, pass ``progress=True`` (or ``verbose=True``).
+
+Speed
+-----
+
+``nproc`` (``prismatic run -j N``) extracts the science frames in ``N``
+worker processes, as well as running Doppler's fits in parallel. The frames
+are independent, and the workers' results and log entries are put back in
+frame order, so the products and the log are the same as with one process.
+Parallel extraction needs the ``fork`` start method, so it is used on Linux
+only; elsewhere the frames are extracted in turn.
+
 Products
 --------
 
@@ -109,6 +124,11 @@ Products
 
 ``decisions.json``
     The decision log.
+``summary.json``
+    The main numbers in one small file (``R.metrics()``): frame types, and
+    for each setup its kind, apertures, reliable wavelength solutions and
+    their range, and frames; stacks, stars found, warnings and step times.
+    The real-data benchmarks (``benchmarks/``) check this file.
 ``frames.ecsv``
     The frame table.
 ``apertures_setupN.fits``

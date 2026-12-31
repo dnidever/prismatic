@@ -215,3 +215,41 @@ def test_long_slit():
     assert len(aps) == 1 and aps[0].kind == 'slit'
     s = np.linspace(20, t.length-20, 20)
     assert np.median(aps[0].upper(s) - aps[0].lower(s)) == pytest.approx(220, abs=0.3)
+
+
+def test_echelle_orders_of_very_different_brightness():
+    """Faint orders are kept and absorption bands inside an order are ignored.
+
+    Real echelle flats (e.g. Magellan FIRE) have orders whose brightness
+    differs by 10-100x (here 20x, which a threshold relative to the
+    steepest edge of the whole profile failed on), and the lamp light can carry absorption bands
+    (telluric water) that make 20-30% steps inside an order.  All orders
+    must be found whole: no faint order dropped, no order broken in pieces.
+    """
+    rng = np.random.default_rng(11)
+    ny, nx = 580, 1000
+    yy, xx = np.mgrid[0:ny, 0:nx].astype(float)
+    flat = np.zeros((ny, nx))
+    norder = 8
+    bright = np.geomspace(300.0, 6000.0, norder)      # a factor of 20
+    cens = []
+    for k in range(norder):
+        # curved orders, 40 px tall, 22 px gaps
+        yc = 50 + 62*k + 1.2e-4*(xx - 500)**2 - 0.03*(xx - 500)
+        inside = (1/(1 + np.exp(np.clip(-(yy - (yc - 20))/0.7, -50, 50)))
+                  / (1 + np.exp(np.clip((yy - (yc + 20))/0.7, -50, 50))))
+        level = bright[k]*(0.5 + 0.5*np.exp(-0.5*((xx - 450)/400)**2))   # blaze-like
+        if k == 5:
+            # a band of slanted 25% absorption lines in the middle of the order
+            dips = 1 - 0.25*((np.sin((xx + 0.8*(yy - yc))/3.0) > 0.3) & (np.abs(xx - 520) < 160))
+            level = level*dips
+        flat += inside*level
+        cens.append(yc[0])
+    flat = rng.poisson(np.clip(flat, 0, None) + 20.0).astype(float) - 20.0
+    err = np.sqrt(np.clip(flat, 0, None) + 20.0)
+    aps = find_apertures(flat, err=err, kind='slit', axis='x')
+    assert len(aps) == norder
+    for ap in aps:
+        x, _ = ap.centerline(np.array([0.0, ap.length]))
+        # each order is found across (nearly) the whole detector
+        assert min(x) < 60 and max(x) > nx - 60

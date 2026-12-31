@@ -6,6 +6,9 @@ decisions and are logged as such.
 """
 
 import json
+import sys
+import time
+from contextlib import contextmanager
 import numpy as np
 
 __all__ = ['DecisionLog']
@@ -55,15 +58,119 @@ class DecisionLog:
     (``'auto'``, ``'header'``, ``'override'`` or ``'default'``), and
     optionally ``'note'``.  The log can be iterated over and has a length.
 
+    Steps can be timed with :meth:`timer`: each timed block adds an entry
+    of step ``'timing'`` whose decision is the wall-clock time in seconds.
+
+    Parameters
+    ----------
+    progress : bool, optional
+        Print a line to standard error as each timed block ends, so a long
+        reduction shows where it is.  Default False.
+
     Attributes
     ----------
     entries : list of dict
         The entries, in the order they were added.
+    progress : bool
+        Whether timed blocks are reported as they end.
     """
 
-    def __init__(self):
+    def __init__(self, progress=False):
         """Start an empty log."""
         self.entries = []
+        self.progress = progress
+        self._t0 = self._tlap = time.perf_counter()
+
+    def _record(self, step, subject, dt):
+        """Log a measured time, and print it if `progress` is on.
+
+        Parameters
+        ----------
+        step : str
+            The pipeline step.
+        subject : str
+            What it was done to.
+        dt : float
+            Wall-clock time, in seconds.
+        """
+        self.add('timing', subject, round(dt, 3), evidence={'step': step})
+        if self.progress:
+            print('[{:8.1f} s] {:s} {:s}: {:.1f} s'.format(
+                time.perf_counter() - self._t0, step, str(subject), dt),
+                file=sys.stderr, flush=True)
+
+    def lap(self, step, subject):
+        """Log the time since the previous lap (or the log's start).
+
+        A stopwatch for code that runs in sequence: call it at the end of
+        each piece of work.
+
+        Parameters
+        ----------
+        step : str
+            The step that just ended.
+        subject : str
+            What it was done to.
+
+        Returns
+        -------
+        float
+            The lap time, in seconds.
+        """
+        now = time.perf_counter()
+        dt = now - self._tlap
+        self._tlap = now
+        self._record(step, subject, dt)
+        return dt
+
+    @contextmanager
+    def timer(self, step, subject):
+        """Time a block of work and log how long it took.
+
+        The entry is added when the block ends, also when it raises.
+
+        Parameters
+        ----------
+        step : str
+            The pipeline step being timed, e.g. ``'extract'``.
+        subject : str
+            What it was done to, e.g. a frame name.
+
+        Yields
+        ------
+        None
+
+        Examples
+        --------
+        >>> log = DecisionLog()
+        >>> with log.timer('extract', 'frame1'):
+        ...     pass
+        >>> log.find('timing')[0]['evidence']['step']
+        'extract'
+        """
+        t = time.perf_counter()
+        try:
+            yield
+        finally:
+            now = time.perf_counter()
+            self._tlap = now          # the next lap starts after this block
+            self._record(step, subject, now - t)
+
+    def timings(self):
+        """Total the timed blocks by step.
+
+        Returns
+        -------
+        dict
+            Step name -> ``(total seconds, number of blocks)``, slowest
+            step first.
+        """
+        tot = {}
+        for e in self.find('timing'):
+            st = e['evidence'].get('step', '?')
+            t, n = tot.get(st, (0.0, 0))
+            tot[st] = (t + float(e['decision']), n + 1)
+        return dict(sorted(tot.items(), key=lambda kv: -kv[1][0]))
 
     def add(self, step, subject, decision, confidence=None, evidence=None, source='auto',
             note=None):
@@ -189,7 +296,8 @@ class DecisionLog:
         Parameters
         ----------
         steps : sequence of str, optional
-            Include only these steps.  Default None (all).
+            Include only these steps.  Default None (all but the
+            ``'timing'`` entries; see :meth:`timings`).
 
         Returns
         -------
@@ -200,6 +308,8 @@ class DecisionLog:
         cur = None
         for e in self.entries:
             if steps is not None and e['step'] not in steps:
+                continue
+            if steps is None and e['step'] == 'timing':
                 continue
             if e['step'] != cur:
                 cur = e['step']

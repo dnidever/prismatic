@@ -408,7 +408,7 @@ def measure_gain(flat1, flat2, rn=0.0, nbins=20, minlevel=50.0):
     return float(1/c[0]), int(lit.sum())
 
 
-def cosmic_ray_mask(image, err, nsigma=6.0, contrast=2.0):
+def cosmic_ray_mask(image, err, nsigma=6.0, contrast=2.0, median=None):
     """Mark sharp positive outliers (cosmic rays) in a single frame.
 
     A pixel is flagged if it is `nsigma` errors above its 5x5 median and,
@@ -429,14 +429,23 @@ def cosmic_ray_mask(image, err, nsigma=6.0, contrast=2.0):
         Detection threshold above the local median, in errors.  Default 6.0.
     contrast : float, optional
         Required brightness ratio to the neighbors.  Default 2.0.
+    median : numpy.ndarray, optional
+        The 5x5 median filter of `image` (``mode='nearest'``), if the
+        caller has it already.  Default None (computed here).
 
     Returns
     -------
     numpy.ndarray of bool
         True at cosmic-ray pixels.
+
+    Notes
+    -----
+    The local background is needed only at the candidates (pixels
+    `nsigma` above the median), which are few, so it is computed there
+    alone unless more than 2% of the pixels are candidates.
     """
     im = np.asarray(image, float)
-    med = median_filter(im, 5, mode='nearest')
+    med = median_filter(im, 5, mode='nearest') if median is None else median
     e = np.where(err > 0, err, np.inf)
     cand = (im - med) > nsigma*e
     p = np.pad(im, 1, mode='edge')
@@ -448,6 +457,19 @@ def cosmic_ray_mask(image, err, nsigma=6.0, contrast=2.0):
     nbmin = np.sort([np.maximum(a, b) for a, b in pairs], axis=0)[1]
     # brightness is measured above a local background (a low percentile), not
     # the median, which sits high on the flanks of a trace
-    bg = percentile_filter(im, 10, size=7, mode='nearest')
-    cand &= (c - bg) > contrast*np.maximum(nbmin - bg, 0)
+    if cand.sum() > 0.02*cand.size:
+        bg = percentile_filter(im, 10, size=7, mode='nearest')
+        cand &= (c - bg) > contrast*np.maximum(nbmin - bg, 0)
+        return cand
+    iy, ix = np.nonzero(cand)
+    if iy.size:
+        # the same 10th percentile over 7x7 (edges repeated, as mode='nearest'),
+        # at the candidates only
+        p7 = np.pad(im, 3, mode='edge')
+        win = np.lib.stride_tricks.sliding_window_view(p7, (7, 7))[iy, ix].reshape(iy.size, 49)
+        # scipy's percentile_filter takes the element of rank int(size*pct/100)
+        r = int(49*10/100.0)
+        bg = np.partition(win, r, axis=1)[:, r]
+        keep = (c[iy, ix] - bg) > contrast*np.maximum(nbmin[iy, ix] - bg, 0)
+        cand[iy[~keep], ix[~keep]] = False
     return cand

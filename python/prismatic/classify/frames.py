@@ -77,8 +77,9 @@ def frame_features(im, rn, axis=None, gain=1.0):
     """
     im = np.asarray(im, float)
     err = np.sqrt(rn**2 + np.maximum(im, 0)/gain)
-    cr = cosmic_ray_mask(im, err)
-    clean = np.where(cr, median_filter(im, 5, mode='nearest'), im)
+    med5 = median_filter(im, 5, mode='nearest')
+    cr = cosmic_ray_mask(im, err, median=med5)
+    clean = np.where(cr, med5, im)
     base = np.median(clean[clean < np.percentile(clean, 50)]) if clean.size else 0.0
     litmask = clean - base > 10*rn
     f = {'median': float(np.median(clean)), 'p99': float(np.percentile(clean - base, 99)),
