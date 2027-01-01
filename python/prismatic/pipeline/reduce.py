@@ -460,6 +460,10 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
     frames = read_frames(source)
     if not frames:
         raise ValueError('no FITS images found in {}'.format(source))
+    for f in frames:
+        if getattr(f, 'bad_cards', None):
+            log.warn('ingest', f.name, 'unparsable header cards left out: {}'.format(
+                ', '.join(f.bad_cards)))
     # exposures written as one file per amplifier are put together first
     frames, amp_layout = assemble_frames(frames, log=log)
     R.frames = frames
@@ -689,9 +693,13 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
         # extracted in parallel when nproc > 1 (see _extract_frames)
         jobs = list(s['science'] + s['standard'])
         comps = s.get('components')
+        # the flat's profile across each slit: how the slit is lit (the sky
+        # fills a slit the same way), divided out before objects are found
+        illum = _slit_illumination(flat, aps) if s['kind'] == 'slit' else None
         work = {'ims': ims, 'names': names, 'types': types, 'aps': aps, 'kind': s['kind'],
                 'flat_shape': flat.shape, 'components': comps, 'rn': rn, 'gain': gain,
-                'throughput': s.get('throughput'), 'sky_idx': overrides.get('sky_fibers')}
+                'throughput': s.get('throughput'), 'sky_idx': overrides.get('sky_fibers'),
+                'illum': illum}
         for i, ex, cal, entries, dt in _extract_frames(work, jobs, nproc):
             log.entries.extend(entries)
             if ex is not None:
@@ -769,7 +777,7 @@ def _make_stacks(R):
 
 
 def _run_doppler(R, air=True, nproc=1):
-    """Run the Doppler step on every wavelength-calibrated science frame.
+    """Run the Doppler step on every wavelength-calibrated science and standard frame.
 
     Fiber frames use the sky-subtracted spectra (:attr:`Reduction.calibrated`),
     slit frames the extracted object spectra.  The stacks of several
@@ -793,7 +801,8 @@ def _run_doppler(R, air=True, nproc=1):
     byname = {f.name: f for f in R.frames}
     for k, s in enumerate(R.setups):
         lsf = s.get('lsf')
-        for i in s.get('science', []):
+        # standards are stars too (on an echelle often the brightest)
+        for i in list(s.get('science', [])) + list(s.get('standard', [])):
             name = R.frames[i].name
             sps = R.calibrated.get(name)
             if sps is None and name in R.spectra:
@@ -971,7 +980,8 @@ def _extract_one(i):
     ex = cal = None
     try:
         if w['kind'] == 'slit':
-            ex = _extract_slits(im, err, w['aps'], log, name)
+            ex = _extract_slits(im, err, w['aps'], log, name,
+                                illum=w.get('illum') if im.shape == w['flat_shape'] else None)
         else:
             comps = w['components'] if im.shape == w['flat_shape'] else None
             ex = extract(im, w['aps'], err=err, method='joint', components=comps)
@@ -1055,13 +1065,55 @@ def _extract_frames(work, jobs, nproc=1):
         _WORK.clear()
 
 
-def _extract_slits(im, err, aps, log, name):
+def _slit_illumination(flat, aps):
+    """How each slit is lit across its width, from the flat.
+
+    Parameters
+    ----------
+    flat : numpy.ndarray
+        The tracing flat of the setup.
+    aps : ApertureSet
+        The slit apertures.
+
+    Returns
+    -------
+    dict
+        Aperture index -> ``(u, level)``: the flat's median profile across
+        the slit, normalized to a median of 1.  Slits whose profile cannot
+        be measured, or is not positive, are left out.
+    """
+    out = {}
+    for j, ap in enumerate(aps):
+        prof = _slit_profile(flat, ap)
+        if prof is None:
+            continue
+        u, p, _ = prof
+        m = np.median(p)
+        if not m > 0 or np.any(p <= 0.05*m):
+            continue
+        out[j] = (u, p/m)
+    return out
+
+
+def _extract_slits(im, err, aps, log, name, nsig=5.0, illum=None, floor=0.02):
     """Find the object in each slit and extract it optimally with sky.
 
-    The object is the peak of the slit's median profile if it stands
-    5 sigma above the sky (the profile median); its center and width come
-    from the moments near the peak.  If no slit has an object, all slits
-    are boxcar extracted.
+    Each slit's median profile across its width is first divided by the
+    flat's profile (`illum`), so that a slit holding only sky is flat.  The
+    sky level is the profile's median, or in a short profile (fewer than
+    20 bins, such as an echelle order ~10 px wide that a bright star
+    fills) its 20th percentile.  The object is the highest peak above the
+    sky if it stands `nsig` noise units above it.  The noise is the
+    largest of the pixel errors of the profile's bins, a systematic floor
+    of `floor` times the sky level (what is left of the slit illumination
+    and of flat-field errors), and, in long profiles, the profile's
+    scatter.  The center and width come from the moments near the peak.
+    When the slits are the numbered orders of one echelle slit
+    (``meta['order']`` set on four or more), the star sits at the same
+    place in every order: the profiles of all orders are stacked to find
+    it, and orders where it is too faint to find alone use the stacked
+    center and width.  If no slit has an object, all slits are boxcar
+    extracted and their spectra marked as sky (``meta['sky_fiber']``).
 
     Parameters
     ----------
@@ -1075,42 +1127,112 @@ def _extract_slits(im, err, aps, log, name):
         The log.
     name : str
         Frame name for the log.
+    nsig : float, optional
+        Detection threshold in noise units.  Default 5.0.
+    illum : dict, optional
+        The slits' illumination profiles, from :func:`_slit_illumination`.
+        Default None (profiles used as they are).
+    floor : float, optional
+        Systematic noise floor, as a fraction of the sky level.  Default
+        0.02.
 
     Returns
     -------
     Extraction
         Optimal extraction with sky of the objects found, or a boxcar
-        extraction of the slits.
+        extraction of the slits (marked as sky).
     """
-    objs = []
+    profs = {}
     for j, ap in enumerate(aps):
-        prof = _slit_profile(im, ap)
+        prof = _slit_profile(im, ap, err=err)
         if prof is None:
             continue
         u, p, e = prof
-        sky = np.median(p)
-        q = p - sky
-        sig = 1.4826*np.median(np.abs(q - np.median(q)))
+        if illum is not None and j in illum:
+            ui, li = illum[j]
+            lv = np.interp(u, ui, li)
+            p, e = p/lv, e/lv
+        profs[j] = (u, p, e)
+
+    def detect(u, q, sig, width):
+        """Center and sigma of the highest peak, or None below threshold."""
         k = int(np.argmax(q))
-        if sig <= 0 or q[k] < 5*sig:
-            log.add('objects', '{:s}/ap{:d}'.format(name, j), 'none', evidence={'peak_snr': float(q[k]/max(sig, 1e-9))})
-            continue
+        if not sig > 0 or q[k] < nsig*sig:
+            return None, float(q[k]/max(sig, 1e-9))
         # Gaussian center and width from the moments near the peak
         w = (np.abs(u - u[k]) < 6) & (q > 0)
         c = float(np.sum(u[w]*q[w])/np.sum(q[w]))
         sg = float(np.sqrt(max(np.sum((u[w] - c)**2*q[w])/np.sum(q[w]) - 1/12, 0.3)))
-        sg = min(max(sg, 0.6), 0.25*(ap.upper(0.0) - ap.lower(0.0)))
+        return (c, min(max(sg, 0.6), 0.25*width)), float(q[k]/sig)
+
+    found, snr, width, qs, skies = {}, {}, {}, {}, {}
+    for j, (u, p, e) in profs.items():
+        ap = aps[j]
+        width[j] = float(ap.upper(0.0) - ap.lower(0.0))
+        long_ = len(p) >= 20
+        sky = float(np.median(p) if long_ else np.percentile(p, 20))
+        q = p - sky
+        sig = max(float(np.median(e)), floor*abs(sky))
+        if long_:
+            sig = max(sig, 1.4826*float(np.median(np.abs(q - np.median(q)))))
+        qs[j] = (u, q, sig)
+        skies[j] = sky
+        found[j], snr[j] = detect(u, q, sig, width[j])
+    # echelle: one star, the same place along the slit in every order
+    orders = [getattr(aps[j], 'meta', None) or {} for j in profs]
+    stacked = None
+    if sum(o.get('order') is not None for o in orders) >= 4 and profs:
+        grid = np.arange(np.floor(min(u.min() for u, _, _ in qs.values())),
+                         np.ceil(max(u.max() for u, _, _ in qs.values())) + 1.0, 1.0)
+        num = np.zeros(grid.size)
+        var = np.zeros(grid.size)
+        skyw = []
+        for j, (u, q, sig) in qs.items():
+            # inverse-variance weights (each profile in units of its noise)
+            qi = np.interp(grid, u, q, left=np.nan, right=np.nan)
+            ok = np.isfinite(qi)
+            num[ok] += qi[ok]/sig**2
+            var[ok] += 1.0/sig**2
+            skyw.append((abs(skies[j]), 1.0/sig**2))
+        good = var > 0
+        if good.sum() >= 5:
+            qst = np.where(good, num/np.where(good, var, 1.0), 0.0)
+            # the systematic floor does not average down over the orders
+            sw = np.array(skyw)
+            sst = max(float(np.median(1.0/np.sqrt(var[good]))),
+                      floor*float(np.sum(sw[:, 0]*sw[:, 1])/np.sum(sw[:, 1])))
+            stacked, ssnr = detect(grid[good], qst[good], sst, float(np.median(list(width.values()))))
+            log.add('objects', '{:s}/stack'.format(name), 'none' if stacked is None else
+                    {'u': stacked[0], 'sigma': stacked[1]},
+                    evidence={'peak_snr': ssnr, 'orders': len(qs)})
+    objs = []
+    for j in profs:
+        ap = aps[j]
+        obj, src = found[j], 'slit'
+        if obj is None and stacked is not None:
+            obj, src = stacked, 'orders stacked'
+        if obj is None:
+            log.add('objects', '{:s}/ap{:d}'.format(name, j), 'none', evidence={'peak_snr': snr[j]})
+            continue
+        c, sg = obj
         o = Aperture(ap.centerline, profile=GaussianProfile(sg, center=c), lower=ap.lower,
                      upper=ap.upper, tilt=ap.tilt, wavelength=ap.wavelength, id=ap.id, kind='object')
         objs.append(o)
         log.add('objects', '{:s}/ap{:d}'.format(name, j), {'u': c, 'sigma': sg},
-                evidence={'peak_snr': float(q[k]/sig)})
+                evidence={'peak_snr': snr[j], 'from': src})
     if not objs:
-        return extract(im, aps, err=err, method='boxcar')
+        # no object anywhere: the boxcar spectra are of the sky (the moon's
+        # solar spectrum on a bright night), marked so no one takes them
+        # for stars
+        ex = extract(im, aps, err=err, method='boxcar')
+        for sp in ex.spectra:
+            sp.meta['sky_fiber'] = True
+        log.add('objects', name, 'no object in any slit: sky spectra', evidence={'slits': len(profs)})
+        return ex
     return extract(im, objs, err=err, method='optimal', sky=True)
 
 
-def _slit_profile(im, ap, du=1.0):
+def _slit_profile(im, ap, du=1.0, err=None):
     """Median profile across a slit (in u), from the pixels inside it.
 
     Pixels more than 1 pixel inside the slit edges are binned in `u`;
@@ -1124,6 +1246,11 @@ def _slit_profile(im, ap, du=1.0):
         The slit.
     du : float, optional
         Bin width in u.  Default 1.0.
+    err : numpy.ndarray, optional
+        Error image.  With it, the error of each bin's median is
+        ``1.2533*median(err)/sqrt(n)`` (the pixel noise alone); without
+        it, the scatter of the bin's pixels, which also holds the
+        spectrum's changes along the slit.  Default None.
 
     Returns
     -------
@@ -1140,6 +1267,7 @@ def _slit_profile(im, ap, du=1.0):
         return None
     u = fp.u[inside]
     v = im[fp.iy[inside], fp.ix[inside]]
+    ev = None if err is None else np.asarray(err)[fp.iy[inside], fp.ix[inside]]
     bins = np.arange(np.floor(u.min()), np.ceil(u.max()) + du, du)
     k = np.digitize(u, bins) - 1
     uc, pc, ec = [], [], []
@@ -1149,7 +1277,12 @@ def _slit_profile(im, ap, du=1.0):
             continue
         uc.append(0.5*(bins[b] + bins[b+1]))
         pc.append(np.median(v[sel]))
-        ec.append(1.2533*np.std(v[sel])/np.sqrt(sel.sum()))
+        if ev is not None:
+            ee = ev[sel]
+            ee = ee[np.isfinite(ee) & (ee > 0)]
+            ec.append(1.2533*np.median(ee)/np.sqrt(sel.sum()) if ee.size else np.inf)
+        else:
+            ec.append(1.2533*np.std(v[sel])/np.sqrt(sel.sum()))
     if len(uc) < 5:
         return None
     return np.array(uc), np.array(pc), np.array(ec)

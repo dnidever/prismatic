@@ -36,6 +36,52 @@ __all__ = ['fit_stars', 'barycentric_correction', 'doppler_available']
 
 _NAN = float('nan')
 
+# strong telluric bands (air wavelengths, A): O2 B and A bands, the water
+# bands near 7200, 8200 and 9300 A
+TELLURIC_BANDS = ((6865.0, 6960.0), (7160.0, 7340.0), (7590.0, 7710.0),
+                  (8130.0, 8350.0), (8940.0, 9800.0))
+
+
+def _bad_sky_and_tellurics(wave, sky, err, air=True, nsig=5.0, grow=2):
+    """Samples spoiled by sky-line residuals or strong telluric absorption.
+
+    Parameters
+    ----------
+    wave : numpy.ndarray
+        Wavelengths, A.
+    sky : numpy.ndarray or None
+        The sky spectrum subtracted from the object (same samples), if
+        known.
+    err : numpy.ndarray
+        Flux errors.
+    air : bool, optional
+        The wavelengths are in air.  Default True.
+    nsig : float, optional
+        A sky line is where the sky stands more than `nsig` errors above its
+        running median.  Default 5.0.
+    grow : int, optional
+        Samples masked on either side of each sky-line sample.  Default 2.
+
+    Returns
+    -------
+    numpy.ndarray of bool
+        True where the sample should not be fitted.
+    """
+    w = np.asarray(wave, float)
+    bad = np.zeros(w.size, bool)
+    scale = 1.0 if air else 1.000277      # air -> vacuum, near enough here
+    for lo, hi in TELLURIC_BANDS:
+        bad |= (w >= lo*scale) & (w <= hi*scale)
+    if sky is not None:
+        from scipy.ndimage import median_filter, maximum_filter1d
+        sk = np.nan_to_num(np.asarray(sky, float))
+        e = np.asarray(err, float)
+        line = (sk - median_filter(sk, size=51, mode='nearest')) > nsig*np.where(np.isfinite(e), e, np.inf)
+        if grow > 0:
+            line = maximum_filter1d(line.astype(np.uint8), 2*grow + 1) > 0
+        bad |= line
+    return bad
+
 
 def doppler_available():
     """Check whether Doppler can be imported.
@@ -111,8 +157,10 @@ def barycentric_correction(header):
     ``LATITUDE``/``LONGITUD``/``ALTITUDE``, or ``OBSGEO-B/L/H``); the
     pointing from ``RA-D``/``DEC-D`` (degrees) or ``RA``/``DEC``
     (sexagesimal hours and degrees, or degrees); the time from ``MJD-OBS``
-    or ``MJD``, or ``DATE-OBS`` (plus ``UT-TIME``/``UT`` if the date has no
-    time), moved to mid-exposure with ``EXPTIME``.  No site lookup over
+    or ``MJD``, or ``DATE-OBS``/``UT-DATE`` (plus, if the date has no
+    time, ``UT-START``, ``UT-TIME``, ``UT`` or ``TIME-OBS``, as
+    ``hh:mm:ss`` or in seconds of the day as Magellan's ``UT-TIME``), moved
+    to mid-exposure with ``EXPTIME``.  No site lookup over
     the internet is made.
 
     Parameters
@@ -147,13 +195,19 @@ def barycentric_correction(header):
         if mjd is not None:
             t = Time(mjd, format='mjd', scale='utc')
         else:
-            date = str(header.get('DATE-OBS', header.get('DATE_OBS', '')))
+            date = next((str(header[k]) for k in ('DATE-OBS', 'DATE_OBS', 'UT-DATE', 'UTDATE')
+                         if k in header and header[k] not in (None, '')), '')
             if not date:
                 return None
             if 'T' not in date:
-                ut = header.get('UT-TIME', header.get('UT', header.get('TIME-OBS')))
+                ut = next((header[k] for k in ('UT-START', 'UTSTART', 'UT-TIME', 'UT', 'TIME-OBS')
+                           if k in header and header[k] not in (None, '')), None)
                 if ut is None:
                     return None
+                if isinstance(ut, (int, float)) and not isinstance(ut, bool):
+                    # seconds of the day (Magellan UT-TIME)
+                    sec = float(ut)
+                    ut = '{:02d}:{:02d}:{:06.3f}'.format(int(sec//3600), int(sec % 3600//60), sec % 60)
                 date = '{:s}T{:s}'.format(date.strip(), str(ut).strip())
             t = Time(date, format='isot', scale='utc')
     except ValueError:
@@ -245,6 +299,69 @@ def _feature_sigma(specm, model):
     return float(np.sqrt(max(c2f - c2m, 0.0))), c2m/n, c2f/n
 
 
+def _degrade(wave, flux, err, mask, lsfpars, factor):
+    """Lower the resolution of a spectrum by a factor, for Doppler's models.
+
+    Doppler needs at least ~3 model pixels per FWHM of the observed line
+    spread function; a high-resolution spectrograph (Magellan MIKE,
+    R ~ 25,000 and more) is sharper than its model grids.  The spectrum is
+    smoothed with a Gaussian that widens its FWHM by `factor` (a
+    normalized convolution, so masked pixels neither enter nor spread),
+    binned by ``floor(factor)`` pixels so the samples stay nearly
+    independent, and its LSF widened to match.
+
+    Parameters
+    ----------
+    wave, flux, err : numpy.ndarray
+        The spectrum, sorted by wavelength.
+    mask : numpy.ndarray of bool
+        True for bad pixels.
+    lsfpars : numpy.ndarray
+        Gaussian sigma (Angstroms) as a polynomial in wavelength, constant
+        term first.
+    factor : float
+        How much wider the FWHM becomes (> 1).
+
+    Returns
+    -------
+    wave, flux, err, mask, lsfpars : numpy.ndarray
+        The degraded spectrum and its LSF coefficients.
+
+    Notes
+    -----
+    Smoothing correlates neighboring samples even after the binning, so
+    the errors (propagated exactly through the smoothing, then combined as
+    if independent in the binning) are somewhat too small.
+    """
+    from scipy.ndimage import convolve1d
+    wave, flux, err = (np.asarray(a, float) for a in (wave, flux, err))
+    good = (~np.asarray(mask, bool)) & np.isfinite(flux) & np.isfinite(err) & (err > 0) & (err < 1e29)
+    disp = np.abs(np.gradient(wave))
+    sig_pix = np.median(np.polyval(np.asarray(lsfpars)[::-1], wave)/np.maximum(disp, 1e-12))
+    sig_add = sig_pix*np.sqrt(max(factor**2 - 1.0, 0.0))
+    if not sig_add > 0.05:
+        return wave, flux, err, np.asarray(mask, bool), np.asarray(lsfpars)
+    half = int(np.ceil(4*sig_add))
+    k = np.exp(-0.5*(np.arange(-half, half+1)/sig_add)**2)
+    k /= k.sum()
+    w = good.astype(float)
+    den = convolve1d(w, k, mode='nearest')
+    fs = convolve1d(np.where(good, flux, 0.0)*w, k, mode='nearest')/np.maximum(den, 1e-12)
+    es = np.sqrt(convolve1d(np.where(good, err, 0.0)**2*w, k**2, mode='nearest'))/np.maximum(den, 1e-12)
+    nb = max(1, int(np.floor(factor)))
+    n = (wave.size//nb)*nb
+
+    def binned(a):
+        """Mean over bins of `nb` samples."""
+        return a[:n].reshape(-1, nb).mean(axis=1)
+    wb, fb, db = binned(wave), binned(fs), binned(den)
+    eb = np.sqrt((es[:n]**2).reshape(-1, nb).sum(axis=1))/nb
+    bad = db < 0.5
+    eb = np.where(bad, 1e30, eb)
+    fb = np.where(bad, 0.0, fb)
+    return wb, fb, eb, bad, np.asarray(lsfpars, float)*factor
+
+
 def _fit_one(args):
     """Fit one spectrum with Doppler (worker for :func:`fit_stars`).
 
@@ -259,7 +376,9 @@ def _fit_one(args):
     dict
         Doppler's results (vrel, vrelerr, teff, tefferr, logg, loggerr,
         feh, feherr, chisq), the feature test (feature_sigma, chi2_model,
-        chi2_flat), and ``error`` (a message, or '' on success).
+        chi2_flat), ``degrade`` (the factor by which the resolution was
+        lowered to match the model grid, 1.0 if not; see
+        :func:`_degrade`), and ``error`` (a message, or '' on success).
     """
     wave, flux, err, mask, lsfpars, bc, air, header = args
     import warnings
@@ -267,14 +386,27 @@ def _fit_one(args):
     try:
         from doppler.spec1d import Spec1D
         from doppler import rv
-        sp = Spec1D(flux, err=err, wave=wave, mask=mask, lsfpars=lsfpars,
-                    lsftype='Gaussian', lsfxtype='Wave', wavevac=not air)
-        # the barycentric correction is applied here, not by Doppler (which
-        # would look the site up over the internet)
-        sp.bc = 0.0
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            res, model, specm = rv.fit(sp, verbose=False)[:3]
+        out['degrade'] = 1.0
+        for attempt in range(2):
+            sp = Spec1D(flux, err=err, wave=wave, mask=mask, lsfpars=lsfpars,
+                        lsftype='Gaussian', lsfxtype='Wave', wavevac=not air)
+            # the barycentric correction is applied here, not by Doppler
+            # (which would look the site up over the internet)
+            sp.bc = 0.0
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore')
+                    res, model, specm = rv.fit(sp, verbose=False)[:3]
+                break
+            except Exception as e:
+                # the spectrum is sharper than the model grid: lower its
+                # resolution to ~4.2 model pixels per FWHM and try again
+                m = re.search(r'Only ([0-9.eE+-]+) model pixels per resolution element', str(e))
+                if attempt > 0 or m is None or not float(m.group(1)) > 0:
+                    raise
+                factor = 4.2/float(m.group(1))
+                wave, flux, err, mask, lsfpars = _degrade(wave, flux, err, mask, lsfpars, factor)
+                out['degrade'] = float(factor)
         r = res[0]
         for k in ('vrel', 'vrelerr', 'teff', 'tefferr', 'logg', 'loggerr', 'feh', 'feherr', 'chisq'):
             out[k] = float(r[k]) if k in r.dtype.names else _NAN
@@ -285,7 +417,7 @@ def _fit_one(args):
 
 
 def fit_stars(spectra, lsf=None, header=None, frame=None, air=True, snrmin=3.0,
-              min_sigma=10.0, nproc=1, log=None):
+              min_sigma=10.0, nproc=1, log=None, mask_sky=True):
     """Fit wavelength-calibrated spectra with Doppler and decide which are stars.
 
     Parameters
@@ -315,18 +447,27 @@ def fit_stars(spectra, lsf=None, header=None, frame=None, air=True, snrmin=3.0,
         Number of processes.  Default 1.
     log : DecisionLog, optional
         Where to record a summary.  Default None.
+    mask_sky : bool, optional
+        Leave out of the fit the strong telluric bands
+        (:data:`TELLURIC_BANDS`) and the residuals of sky lines (where the
+        subtracted sky, ``spec.sky``, stands out above its running median):
+        a star's model has neither, and long exposures fitted with them
+        give velocities off by hundreds of km/s.  Default True.
 
     Returns
     -------
     astropy.table.Table
         One row per spectrum: ``frame``, ``id``, ``sky_fiber`` (the
         reduction used it as a sky fiber), ``snr``, ``status``
-        (``'star'``, ``'no stellar features'``, ``'low S/N'``,
+        (``'star'``, ``'no stellar features'``, ``'sky'`` (a sky
+        spectrum, fitted but never a star), ``'low S/N'``,
         ``'no wavelengths'`` or ``'failed'``), ``is_star``,
         ``feature_sigma``, ``vrel``, ``vrelerr`` (km/s), ``bc``,
         ``vhelio`` (km/s, ``vrel + bc``), ``teff``, ``tefferr`` (K),
         ``logg``, ``loggerr``, ``feh``, ``feherr`` (dex), ``chisq``,
-        ``chi2_flat``, ``lsf_from`` and ``error``.
+        ``chi2_flat``, ``lsf_from``, ``degrade`` (factor by which the
+        resolution was lowered to match Doppler's models, 1.0 if not) and
+        ``error``.
 
     Raises
     ------
@@ -345,7 +486,8 @@ def fit_stars(spectra, lsf=None, header=None, frame=None, air=True, snrmin=3.0,
                'status': '', 'is_star': False, 'feature_sigma': _NAN, 'vrel': _NAN,
                'vrelerr': _NAN, 'bc': _NAN if bc is None else bc, 'vhelio': _NAN,
                'teff': _NAN, 'tefferr': _NAN, 'logg': _NAN, 'loggerr': _NAN, 'feh': _NAN,
-               'feherr': _NAN, 'chisq': _NAN, 'chi2_flat': _NAN, 'lsf_from': '', 'error': ''}
+               'feherr': _NAN, 'chisq': _NAN, 'chi2_flat': _NAN, 'lsf_from': '', 'degrade': 1.0,
+               'error': ''}
         rows.append(row)
         if sp.wave is None:
             row['status'] = 'no wavelengths'
@@ -354,6 +496,9 @@ def fit_stars(spectra, lsf=None, header=None, frame=None, air=True, snrmin=3.0,
         flux = np.asarray(sp.flux, float)
         ivar = np.asarray(sp.ivar, float)
         bad = (~np.isfinite(flux)) | (~np.isfinite(wave)) | (ivar <= 0) | ((np.asarray(sp.mask) & 1) > 0)
+        if mask_sky:
+            e = 1.0/np.sqrt(np.where(ivar > 0, ivar, np.nan))
+            bad |= _bad_sky_and_tellurics(wave, getattr(sp, 'sky', None), e, air=air)
         good = ~bad
         if good.sum() < 50:
             row['status'] = 'low S/N'
@@ -383,12 +528,17 @@ def fit_stars(spectra, lsf=None, header=None, frame=None, air=True, snrmin=3.0,
         for key in ('vrel', 'vrelerr', 'teff', 'tefferr', 'logg', 'loggerr', 'feh', 'feherr',
                     'chisq', 'feature_sigma', 'chi2_flat'):
             row[key] = res.get(key, _NAN)
+        row['degrade'] = res.get('degrade', 1.0)
         if bc is not None:
             row['vhelio'] = row['vrel'] + bc
         star = (np.isfinite(row['feature_sigma']) and row['feature_sigma'] >= min_sigma
                 and np.isfinite(row['vrelerr']) and row['vrelerr'] > 0)
+        if row['sky_fiber']:
+            # a sky spectrum can hold the moon's solar spectrum: fitted (its
+            # vrel checks the wavelength zero point) but never a star
+            star = False
         row['is_star'] = bool(star)
-        row['status'] = 'star' if star else 'no stellar features'
+        row['status'] = 'sky' if row['sky_fiber'] else ('star' if star else 'no stellar features')
     t = Table(rows=rows, names=list(rows[0].keys())) if rows else Table()
     if log is not None and rows:
         nstar = int(np.sum(t['is_star']))

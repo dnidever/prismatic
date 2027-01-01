@@ -25,6 +25,20 @@
            "wave_within": [3300, 9500], "min_frames": {"arc": 5, "science+standard": 16}},
   "max_minutes": 45
  },
+ "mike_sub12a": {
+  "_note": "Magellan MIKE ut120913 (sep12a), both arms, 2x2 binning, 0.7 arcsec slit: 6 of 70 milky flats, quartz flats (some typed Object), ThAr, a 600 s science exposure typed Comp (blg-1279), Comp frames with the lamp off (b0074/0081/0171, not checked), giants, HR448, EG21; corrupted OBJECT cards; M2FS ThAr list",
+  "raw": "mike_sep12/sub12a/raw",
+  "linelists": ["m2fs_feb14/thar_list"],
+  "doppler": true,
+  "types": {"[br]000[4-9]|[br]00(80|86|91)|[br]018[4-8]": "flat",
+            "[br]0(189|19[0-9]|200)": "bias",
+            "[br]00(75|82|87|92)|[br]017[26]": "arc",
+            "[br]007[6-9]|[br]008[3-5]|[br]00(8[89]|90)|[br]01(6[89]|70)|[br]017[3-5]": ["science", "standard"]},
+  "max_setups": 2,
+  "main": {"kind": "slit", "napertures": [25, 45], "nreliable_min": 20,
+           "wave_within": [3300, 9500], "min_frames": {"arc": 6, "science+standard": 16}},
+  "max_minutes": 60
+ },
  "fire_sub": {
   "_note": "Magellan FIRE echelle, ut131223 afternoon calibrations + 4 RV-standard frames (HD219509 0114/0115, HD24331 0117/0118); NIST ThAr",
   "raw": "fire_ut131223/sub/raw",

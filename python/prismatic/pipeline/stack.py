@@ -45,9 +45,12 @@ def _levels(sps):
 def group_exposures(frames_spectra, minr=0.8):
     """Group frames that observed the same field with the same fibers.
 
-    Two frames are the same field if they have the same aperture ids and
-    the Spearman correlation of their per-aperture median fluxes exceeds
-    `minr`.
+    Two frames are the same field if they have the same aperture ids,
+    both or neither hold only sky (every spectrum marked
+    ``meta['sky_fiber']``: a slit frame where no object was found must not
+    be stacked with one where the star was extracted), and the Spearman
+    correlation of their per-aperture median fluxes exceeds `minr`.  Which
+    fibers were used as sky may differ between fiber exposures.
 
     Parameters
     ----------
@@ -64,7 +67,9 @@ def group_exposures(frames_spectra, minr=0.8):
     """
     from scipy.stats import spearmanr
     names = list(frames_spectra)
-    ids = {n: tuple(str(sp.id) for sp in frames_spectra[n]) for n in names}
+    ids = {n: (tuple(str(sp.id) for sp in frames_spectra[n]),
+               all(sp.meta.get('sky_fiber', False) for sp in frames_spectra[n]))
+           for n in names}
     lev = {n: _levels(frames_spectra[n]) for n in names}
     groups = []
     for n in names:

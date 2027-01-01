@@ -115,7 +115,10 @@ def frame_features(im, rn, axis=None, gain=1.0):
         axis = 'x'
     f['axis'] = axis
     f['cross'] = cross
-    f['topflat'], f['nbumps'], f['fill'] = _topflat(clean - base, axis)
+    # shapes above the dark level (the 1st percentile: unlit corners and
+    # gaps), not above 'base', which is itself lit when a flat through a
+    # diffuser lights most of the detector
+    f['topflat'], f['nbumps'], f['fill'] = _topflat(clean - np.percentile(clean, 1), axis)
     f['spec'] = spec
     # the type rules use the band lineness along the dispersion; the axis
     # vote uses the whole-frame values in 'lineness_x' and 'lineness_y'
@@ -488,7 +491,9 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
             # object: look for its trace across the dispersion
             npk, sig = _faint_signal(images[i], axis, biasprof)
             if npk:
-                types[i], conf[i] = 'science', 0.6
+                # several strong traces are decisive (the header may call a
+                # long science exposure 'Comp'); one weak one is not
+                types[i], conf[i] = 'science', (0.8 if npk >= 3 and sig >= 15 else 0.6)
                 ev['note'] = ('faint: {:d} trace(s) across the dispersion, up to {:.0f} sigma'
                               .format(npk, sig))
                 evid[i] = ev

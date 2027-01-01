@@ -53,7 +53,15 @@ The automatic pipeline
 9. **Flat field.** Fiber throughputs come from the flat.
 10. **Extraction.** Fiber frames use the joint extraction, followed by the sky
     subtraction. In slits, an object is found and extracted optimally with the sky
-    fitted.
+    fitted. The slit's median profile is divided by the flat's (the sky lights
+    a slit the way the flat does), and the object is its highest peak above the
+    sky, at 5 sigma or more. The sky is the profile's median, or in a short
+    profile (an echelle order ~10 px wide that a bright star fills) its 20th
+    percentile; the noise is the largest of the pixel errors, 2% of the sky
+    (left-over illumination and flat-field errors) and, in long profiles, the
+    profile's scatter. When the slits are numbered echelle orders, all
+    orders' profiles are also stacked, and orders where the star is too faint
+    to find alone take its position and width from the stack.
 11. **Stacks.** Science exposures of one field are grouped without headers: same
     apertures, and a rank correlation above 0.8 of their per-aperture median
     fluxes. Each group is combined per aperture (inverse-variance weighted, with
@@ -214,7 +222,7 @@ Doppler: stars, velocities and stellar parameters
 -------------------------------------------------
 
 With ``reduce(..., doppler=True)`` (``prismatic run --doppler``), every
-wavelength-calibrated science spectrum is fitted with
+wavelength-calibrated science and standard spectrum is fitted with
 `Doppler <https://github.com/dnidever/doppler>`_
 (:func:`prismatic.analysis.fit_stars`), which needs the ``doppler`` package.
 Doppler gives the radial velocity, Teff, log g and [Fe/H]. Prismatic adds one
@@ -222,10 +230,24 @@ decision: does the spectrum look like a star? The best stellar model is
 compared with a featureless continuum, and
 ``feature_sigma = sqrt(chi2_flat - chi2_star)`` measures how strongly stellar
 lines are detected; at 10 or more (and with a finite velocity error) the
-spectrum is called a star. Sky fibers and empty fibers are not.
+spectrum is called a star. Sky fibers and empty fibers are not, nor are the
+slits of a frame where no object was found: those spectra are the sky (on a
+moonlit night a solar spectrum, whose velocity is near zero), so they are fitted
+but get ``status = 'sky'``, and they are not stacked with exposures where the
+star was found.
 
 The LSF is passed to Doppler as the Gaussian with the same FWHM as Prismatic's
-Gauss-Hermite LSF. The barycentric correction comes from the header (site,
-pointing and time; no lookup over the internet), and ``vhelio = vrel + bc``.
+Gauss-Hermite LSF. Doppler's model grids need at least about 3 model pixels per
+FWHM of the observed LSF. A sharper spectrum (Magellan MIKE, R of 25,000 and
+more) is smoothed to 4.2 model pixels per FWHM, binned by the same factor
+(rounded down) and fitted again, with its LSF widened to match; the factor is
+in the ``degrade`` column. The barycentric correction comes from the header
+(site, pointing and time, including Magellan's ``UT-DATE`` with ``UT-START`` or
+``UT-TIME`` in seconds; no lookup over the internet), and
+``vhelio = vrel + bc``.
+The strong telluric bands (O\ :sub:`2` B and A, the water bands near 7200, 8200
+and 9300 Å) and the residuals of sky lines (where the subtracted sky stands above
+its running median) are left out of the fit: the stellar models have neither,
+and a long exposure fitted with them gives velocities off by hundreds of km/s.
 Wavelengths are taken to be in air unless ``air=False`` (``--vacuum``).
 Results go to ``stars_<frame>.fits`` and ``stars.fits``.

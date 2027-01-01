@@ -129,7 +129,11 @@ class Frame:
     hdu : int
         Image extension used.
     header : astropy.io.fits.Header
-        The primary header, extended with the image extension's header.
+        The primary header, extended with the image extension's header,
+        without cards that cannot be parsed.
+    bad_cards : list of str
+        Keywords of the header cards left out because they could not be
+        parsed (a corrupted card must not stop a reduction).
     shape : tuple
         Shape of the image.
     exptime : float or None
@@ -178,9 +182,11 @@ class Frame:
                 if hdu is None:
                     raise ValueError('{:s}: no 2D image'.format(path))
             self.hdu = hdu
-            self.header = hl[0].header.copy()
+            self.header, self.bad_cards = _clean_header(hl[0].header)
             if hdu != 0:
-                self.header.extend(hl[hdu].header, unique=True)
+                ext, bad = _clean_header(hl[hdu].header)
+                self.header.extend(ext, unique=True)
+                self.bad_cards += bad
             self.shape = hl[hdu].data.shape
         self._data = None
         h = self.header
@@ -225,6 +231,36 @@ class Frame:
         """
         return 'Frame({:s}, {}, exptime={}, header_type={})'.format(
             self.name, self.shape, self.exptime, self.header_type)
+
+
+def _clean_header(header):
+    """Copy a header, leaving out cards that cannot be parsed.
+
+    Old raw files can carry a corrupted card (Magellan MIKE, 2012: an
+    ``OBJECT`` card astropy refuses to read), and reading any such value
+    raises an error; one bad card must not stop a reduction.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header
+        The header as read.
+
+    Returns
+    -------
+    header : astropy.io.fits.Header
+        A copy with only the cards whose values can be read.
+    bad : list of str
+        Keywords of the cards left out.
+    """
+    out = fits.Header()
+    bad = []
+    for card in header.cards:
+        try:
+            card.value                      # parses the card, or raises
+            out.append(card, end=True)
+        except Exception:
+            bad.append(card.keyword)
+    return out, bad
 
 
 def _isnum(v):
