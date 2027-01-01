@@ -253,3 +253,39 @@ def test_echelle_orders_of_very_different_brightness():
         x, _ = ap.centerline(np.array([0.0, ap.length]))
         # each order is found across (nearly) the whole detector
         assert min(x) < 60 and max(x) > nx - 60
+
+
+def test_packed_echelle_orders_with_one_pixel_gaps():
+    """Packed, narrow echelle orders are slits, and every one is found whole.
+
+    A binned Magellan MIKE flat has orders only ~10 px wide with gaps of 1 to
+    3 px, and a brightness that falls 30x across the detector.  Such orders
+    were called fibers (the width rule alone) and most edges were lost,
+    because the level beside an edge was measured over a window wider than
+    the gap.  Here the gaps shrink from 3 px to 1 px across the frame.
+    """
+    rng = np.random.default_rng(5)
+    ny, nx = 400, 800
+    yy, xx = np.mgrid[0:ny, 0:nx].astype(float)
+    flat = np.zeros((ny, nx))
+    y0, norder = 8.0, 0
+    while True:
+        gap = 3.0 - 2.0*y0/ny
+        yc = y0 + 5 + 4e-5*(xx - 400)**2
+        if yc.max() + 5 > ny - 4:
+            break
+        inside = (1/(1 + np.exp(np.clip(-(yy - (yc - 5))/0.35, -50, 50)))
+                  / (1 + np.exp(np.clip((yy - (yc + 5))/0.35, -50, 50))))
+        flat += inside*(600.0*30**(y0/ny))
+        y0 += 10 + gap
+        norder += 1
+    flat = rng.poisson(np.clip(flat, 0, None) + 20.0).astype(float) - 20.0
+    err = np.sqrt(np.clip(flat, 0, None) + 20.0)
+    kind, width = classify_profile(np.median(flat[:, 380:420], axis=1))
+    assert kind == 'slit' and 8 < width < 12
+    aps = find_apertures(flat, err=err)
+    assert aps.meta['kind'] == 'slit'
+    assert len(aps) == norder
+    for ap in aps:
+        x, _ = ap.centerline(np.array([0.0, ap.length]))
+        assert min(x) < 40 and max(x) > nx - 40

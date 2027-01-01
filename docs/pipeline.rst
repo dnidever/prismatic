@@ -12,14 +12,19 @@ The automatic pipeline
    (see :ref:`classification`).
 4. **Detector.** The master bias, read noise from bias pairs, the dark rate (smooth
    part plus hot pixels) and the gain from flat pairs.
-5. **Setups.** Frames are grouped by shape and by how alike their flats' cross
-   profiles are. Arcs and science frames join the flat group they match
+5. **Setups.** Frames are grouped by shape, by instrument name (``INSTRUME``: the
+   two arms of Magellan MIKE have detectors of the same shape) and by how alike
+   their flats' cross profiles are. Arcs and science frames join the flat group they match
    clearly best (correlation at least 0.5, and 0.1 better than any other);
    otherwise they join the main group, the one with the most flats. A flat
    group that no arc or science frame joins (an odd flat after a lamp change,
    a twilight frame) is left out, with a warning.
 6. **Apertures.** The combined flat is traced into fibers or slits
-   (see :doc:`tracing`).
+   (see :doc:`tracing`). Only flats that show the apertures sharply are
+   combined: each flat is scored by how much sharper its profile is across the
+   dispersion than along it, and flats below half the best score (flats
+   through a diffuser, MIKE's "milky" flats, which blur the orders into each
+   other) are left out, with a log entry.
 7. **Tilts.** For slits, the tilt of the lines of constant wavelength is measured
    in the combined arc.
 8. **Wavelengths.** Arcs are combined per lamp. Two arcs are the same lamp if
@@ -88,17 +93,35 @@ subtracted, are:
 ``dom_width``
     The width of the dominant region as a fraction of the cross-dispersion
     axis (evidence only).
+``topflat``
+    How flat-topped the apertures are in a narrow band in the middle of the
+    dispersion (width at 80% over width at 20% of each bump's height; about
+    0.37 for a peaked fiber or star profile, 0.7 or more for a lamp filling a
+    slit).
+``fill``
+    How much light falls between the apertures in that band (median over the
+    bumps of the lowest level beside each over its peak): near 0 for separated
+    apertures, 0.5 to 1 for a flat through a diffuser.
 
 Rules turn these into bias, dark, flat, arc, science or standard, each with a
 confidence. Frames are then judged together:
 
 * the dispersion axis comes from a vote of frames that are smooth along one axis;
 * biases and darks are separated by exposure time, or by the largest gap in
-  cosmic-ray density when there are no exposure times;
+  cosmic-ray density when there are no exposure times. An exposure that lights
+  almost no pixel is searched for faint traces across the middle of the
+  dispersion (a science frame of a faint object); if none is found and the
+  header calls it an object, the header decides, since a dark and an object
+  lost under the sky look alike;
 * arcs must share line positions. Arc candidates whose lines differ from the
-  cleanest group's, and which carry many cosmic rays, are science frames
-  dominated by sky lines;
-* flats must look like each other.
+  cleanest group's, which carry many cosmic rays and were exposed more than 5
+  times longer (and over 10 s), are science frames dominated by sky lines.
+  Short exposures are arcs of another setup (MIKE's red arm, whose sharp,
+  undersampled ThAr lines count as cosmic rays);
+* flats must look like each other. When the flats of a set are flat-topped
+  (slit data), a flat must be flat-topped too, or fill the gaps between the
+  apertures (a diffuser flat): a bright star in a long echelle slit lights the
+  orders like a flat, but as a narrow peak in each.
 
 Header types are compared last. When the pixels are clear, a disagreement is
 logged as a warning and the pixels win. When they are not (a confidence of 60%

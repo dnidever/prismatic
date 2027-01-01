@@ -61,3 +61,25 @@ def test_odd_flat_does_not_take_the_arcs():
     assert len(sets) == 1
     assert sets[0]['flat'] == [0, 1, 2]
     assert sets[0]['arc'] == [4, 5] and sets[0]['science'] == [6]
+
+
+def test_instruments_of_the_same_shape_are_split():
+    """Two arms with detectors of the same shape (Magellan MIKE blue and red)
+    are two setups, and each arm's sparse arcs stay with its own flats, even
+    though they match no flat clearly (they used to join the main group)."""
+    rng = np.random.default_rng(1)
+    a = np.arange(30, 380, 13.0)
+    flat_b, flat_r = _profile(a, width=4), _profile(a + 6, width=4, amps=np.linspace(2, 0.2, a.size))
+    arc_b, arc_r = rng.uniform(0, 1, 400)**20, rng.uniform(0, 1, 400)**20
+    prof = [flat_b, flat_b, flat_b, flat_r, flat_r, arc_b, arc_r, flat_b*0]
+    types = ['flat', 'flat', 'flat', 'flat', 'flat', 'arc', 'arc', 'bias']
+    inst = ['MIKE-Blue']*3 + ['MIKE-Red']*2 + ['MIKE-Blue', 'MIKE-Red', None]
+    sets = group_setups(types, _feats(prof), [(400, 400)]*8, instruments=inst)
+    assert len(sets) == 2
+    byflat = {tuple(s['flat']): s for s in sets}
+    assert byflat[(0, 1, 2)]['arc'] == [5] and byflat[(3, 4)]['arc'] == [6]
+    # a frame without an instrument name (the bias) goes to both
+    assert all(s['bias'] == [7] for s in sets)
+    # without names the red arc joins the main (blue) group, as before
+    old = group_setups(types, _feats(prof), [(400, 400)]*8)
+    assert sum(len(s['arc']) for s in old) == 2

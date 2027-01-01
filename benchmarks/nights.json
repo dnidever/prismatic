@@ -12,6 +12,19 @@
   "min_stars": {"stack_.*": 60},
   "max_minutes": 45
  },
+ "mike_sub": {
+  "_note": "Magellan MIKE echelle (blue + red arms), ut120924 (sep12b), 4x3 binning, 1.0 arcsec slit: biases, trace (quartz) and milky (diffuser) flats, ThAr (most labeled EXPTYPE=Object), RV standards HD176047 and HD219509, one halo giant (62S296_3.113); M2FS ThAr list",
+  "raw": "mike_sep12/sub/raw",
+  "linelists": ["m2fs_feb14/thar_list"],
+  "doppler": true,
+  "types": {"[br]00(0[1-7]|09|1[0-4])": "flat", "[br]00(1[5-9]|2[0-4])": "bias",
+            "[br]00(08|29|42|47|51)": "arc",
+            "[br]00(3[0-5]|39|4[013-6]|4[89]|50)": ["science", "standard"]},
+  "max_setups": 2,
+  "main": {"kind": "slit", "napertures": [25, 45], "nreliable_min": 20,
+           "wave_within": [3300, 9500], "min_frames": {"arc": 5, "science+standard": 16}},
+  "max_minutes": 45
+ },
  "fire_sub": {
   "_note": "Magellan FIRE echelle, ut131223 afternoon calibrations + 4 RV-standard frames (HD219509 0114/0115, HD24331 0117/0118); NIST ThAr",
   "raw": "fire_ut131223/sub/raw",

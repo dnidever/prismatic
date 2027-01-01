@@ -27,6 +27,13 @@ Features of each frame, after overscan subtraction:
   the detector).
 - **dom_width**: width of the dominant region as a fraction of the
   cross-dispersion axis (evidence only).
+- **topflat**: how flat-topped the apertures are across the dispersion, in
+  a narrow band in the middle of the dispersion (median over the bumps of
+  the profile of their width at 80% over their width at 20% of their
+  height: about 0.37 for peaked fiber or star profiles, 0.7 or more for a
+  lamp filling a slit).  When a set's flats are flat-topped (slit data), a
+  frame must be too to count as a flat: a bright star in a long echelle
+  slit lights the orders like a flat, but as a narrow peak in each.
 
 The frames are judged as a set. The dispersion axis comes from a
 confidence-weighted vote over the lit frames. Flats are frames close to the
@@ -75,8 +82,9 @@ def frame_features(im, rn, axis=None, gain=1.0):
         ``'median'``, ``'p99'``, ``'lit'``, ``'crs'``, ``'base'``,
         ``'lineness_x'``, ``'lineness_y'``, ``'lineness'``, ``'axis'``,
         ``'cross'`` (cross-dispersion profile), ``'spec'`` (spectrum along
-        the dispersion), ``'floor'``, ``'dominance'`` and, when `axis` is
-        None, ``'axis_vote'`` (axis, confidence).
+        the dispersion), ``'floor'``, ``'dominance'``, ``'dom_width'``,
+        ``'topflat'`` and ``'nbumps'`` (see :func:`_topflat`) and, when
+        `axis` is None, ``'axis_vote'`` (axis, confidence).
     """
     im = np.asarray(im, float)
     err = np.sqrt(rn**2 + np.maximum(im, 0)/gain)
@@ -107,6 +115,7 @@ def frame_features(im, rn, axis=None, gain=1.0):
         axis = 'x'
     f['axis'] = axis
     f['cross'] = cross
+    f['topflat'], f['nbumps'], f['fill'] = _topflat(clean - base, axis)
     f['spec'] = spec
     # the type rules use the band lineness along the dispersion; the axis
     # vote uses the whole-frame values in 'lineness_x' and 'lineness_y'
@@ -133,6 +142,115 @@ def frame_features(im, rn, axis=None, gain=1.0):
         f['dominance'] = 0.0
         f['dom_width'] = 0.0
     return f
+
+
+def _topflat(im, axis, frac=0.05):
+    """Flatness of the apertures' tops in the middle of the dispersion.
+
+    Parameters
+    ----------
+    im : numpy.ndarray
+        Background-subtracted image.
+    axis : {'x', 'y'}
+        Dispersion axis.
+    frac : float, optional
+        Width of the band along the dispersion, as a fraction of its length
+        (narrow, so curved orders do not blur).  Default 0.05.
+
+    Returns
+    -------
+    topflat : float
+        Median flatness of the profile's bumps (see
+        :func:`prismatic.tracing.find._bump_shapes`), or NaN with fewer
+        than 3 bumps.
+    nbumps : int
+        Number of bumps measured.
+    fill : float
+        How much light falls between the apertures: the median over the
+        bumps of the lowest level between each and its neighbors over its
+        peak.  Near 0 for separated apertures (a star makes a peak in each
+        order with little light beside it), 0.5 or more for a flat through a
+        diffuser ("milky" flat), which blurs the orders into each other; 0.0
+        with fewer than 3 bumps.
+    """
+    from ..tracing.find import _bump_shapes
+    work = im if axis == 'x' else im.T      # dispersion along axis 1
+    n = work.shape[1]
+    h = max(int(frac*n)//2, 2)
+    prof = np.median(work[:, n//2-h:n//2+h], axis=1)
+    _, fl, fills = _bump_shapes(prof, return_fill=True)
+    fill = float(np.median(fills)) if fills.size >= 3 else 0.0
+    if fl.size < 3:
+        return float('nan'), int(fl.size), fill
+    return float(np.median(fl)), int(fl.size), fill
+
+
+def _band_profile(im, axis, frac=0.2):
+    """Median cross-dispersion profile of the middle of the dispersion.
+
+    Parameters
+    ----------
+    im : array_like
+        2D image.
+    axis : {'x', 'y'}
+        Dispersion axis.
+    frac : float, optional
+        Width of the band along the dispersion, as a fraction of its
+        length.  Default 0.2.
+
+    Returns
+    -------
+    numpy.ndarray
+        The profile across the dispersion.
+    """
+    work = np.asarray(im, float)
+    work = work if axis == 'x' else work.T    # dispersion along axis 1
+    n = work.shape[1]
+    h = max(int(frac*n)//2, 2)
+    return np.median(work[:, n//2-h:n//2+h], axis=1)
+
+
+def _faint_signal(im, axis, biasprof=None, nsig=8.0):
+    """Look for faint object traces in a frame that lights almost no pixel.
+
+    The median across the middle 20% of the dispersion averages the noise
+    down by the square root of the band length, so a trace a few ADU above
+    the bias stands out.  A peak must be more than `nsig` noise units above
+    the local level and wider than one pixel (hot columns are one pixel
+    wide).
+
+    Parameters
+    ----------
+    im : array_like
+        2D overscan-subtracted image.
+    axis : {'x', 'y'}
+        Dispersion axis.
+    biasprof : numpy.ndarray, optional
+        The same profile of the zero-exposure frames (the bias pattern),
+        subtracted first.  Default None.
+    nsig : float, optional
+        Detection threshold in noise units.  Default 8.0.
+
+    Returns
+    -------
+    npeaks : int
+        Number of traces found.
+    peak : float
+        Strongest trace in noise units (0.0 if none).
+    """
+    p = _band_profile(im, axis)
+    if biasprof is not None and biasprof.shape == p.shape:
+        p = p - biasprof
+    r = p - median_filter(p, 31, mode='nearest')
+    sig = 1.4826*np.median(np.abs(r - np.median(r)))
+    if not sig > 0:
+        return 0, 0.0
+    i = np.arange(2, r.size-2)
+    pk = i[(r[i] > nsig*sig) & (r[i] >= r[i-1]) & (r[i] > r[i+1])
+           & (r[i-1] > 0.3*r[i]) & (r[i+1] > 0.3*r[i])]
+    if pk.size == 0:
+        return 0, 0.0
+    return int(pk.size), float(r[pk].max()/sig)
 
 
 def _lineness(work, base, band=32):
@@ -357,13 +475,32 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
     unlit = [i for i in range(n) if feats[i]['lit'] < 0.005]
     lit = [i for i in range(n) if i not in unlit]
 
-    # --- unlit: bias or dark -----------------------------------------------
+    # --- unlit: bias or dark, or a faint object -------------------------------
     crs = np.array([feats[i]['crs'] for i in unlit])
+    zero = [i for i in unlit if exptimes[i] is not None and exptimes[i] <= 0.01]
+    biasprof = (np.median([_band_profile(images[i], axis) for i in zero], axis=0)
+                if zero else None)
     for j, i in enumerate(unlit):
         t = exptimes[i]
         ev = {'lit': feats[i]['lit'], 'crs': feats[i]['crs'], 'exptime': t}
+        if t is not None and t > 0.01 and header_types[i] not in ('dark', 'bias'):
+            # an exposure that lights almost no pixel may still hold a faint
+            # object: look for its trace across the dispersion
+            npk, sig = _faint_signal(images[i], axis, biasprof)
+            if npk:
+                types[i], conf[i] = 'science', 0.6
+                ev['note'] = ('faint: {:d} trace(s) across the dispersion, up to {:.0f} sigma'
+                              .format(npk, sig))
+                evid[i] = ev
+                continue
         if t is not None:
             types[i], conf[i] = ('bias', 0.95) if t <= 0.01 else ('dark', 0.9)
+            if types[i] == 'dark' and header_types[i] in ('science', 'standard'):
+                # no light found in an exposure the header calls an object:
+                # a dark and a very faint object (whose trace is lost under
+                # the sky in every order) look alike, so the header decides
+                conf[i] = 0.55
+                ev['note'] = 'no light found: a dark, or an object too faint to see'
         else:
             # no exposure time: darks collect cosmic rays, biases hardly any
             # split at the largest gap in log(cosmic-ray density)
@@ -383,11 +520,29 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
         bright = np.array([feats[i]['p99'] for i in lit])
         smooth = [i for i in lit if feats[i]['lineness'] < 0.15]
         bmax = max([feats[i]['p99'] for i in smooth], default=np.max(bright))
+        # slit data: the candidate flats are flat-topped across the
+        # dispersion.  Then a flat must be too (a bright star in a long
+        # echelle slit lights the orders, but as a peak in each)
+        cand = [i for i in smooth if feats[i]['p99'] > 0.25*bmax and
+                np.isfinite(feats[i].get('topflat', np.nan))]
+        slitref = bool(cand) and np.median([feats[i]['topflat'] for i in cand]) > 0.6
+
+        def flat_shaped(f):
+            """Whether a frame lights the apertures as a flat does.
+
+            Flat-topped apertures, or light that fills the gaps between them
+            (a flat through a diffuser); a star makes a narrow peak in each
+            aperture with little light between.
+            """
+            return ((not slitref) or not (f.get('topflat', np.nan) < 0.55)
+                    or f.get('fill', 0.0) > 0.5)
+
         for i in lit:
             f = feats[i]
             ev = {'lit': f['lit'], 'lineness': f['lineness'], 'p99': f['p99'],
                   'dominance': f['dominance'], 'dom_width': f.get('dom_width', 0.0),
-                  'crs': f['crs'], 'exptime': exptimes[i]}
+                  'crs': f['crs'], 'exptime': exptimes[i], 'topflat': f.get('topflat'),
+                  'fill': f.get('fill')}
             # one dominant region lighting a small part of the detector: a
             # single star; lighting much of it: a flat filling a long slit or
             # the packed orders of an echelle (which blend into one region
@@ -406,7 +561,7 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
                 types[i] = 'arc'
                 conf[i] = float(min(0.85, 0.5 + (L - 0.3) + 0.3*min(f['p99']/bmax, 1.0)))
                 ev['note'] = 'bright line forest ({:.0%} of the flat level)'.format(f['p99']/bmax)
-            elif L < 0.15 and f['p99'] > 0.25*bmax and not star:
+            elif L < 0.15 and f['p99'] > 0.25*bmax and not star and flat_shaped(f):
                 types[i] = 'flat'
                 conf[i] = min(0.95, 0.5 + 0.45*(0.15 - L)/0.15)
             elif star and L < 0.4:
@@ -429,7 +584,19 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
             if len(groups) > 1:
                 gcr = [float(np.median([feats[i]['crs'] for i in g])) for g in groups]
                 k0 = int(np.argmin(gcr))
+
+                def gexp(g):
+                    """Median exposure time of a group (None if any is unknown)."""
+                    t = [exptimes[i] for i in g]
+                    return None if any(v is None for v in t) else float(np.median(t))
                 for k, g in enumerate(groups):
+                    # sky lines need long exposures: a group exposed as
+                    # briefly as the arcs is arcs of another setup (e.g. the
+                    # other arm of a two-arm spectrograph), whose sharp,
+                    # undersampled lines can count as cosmic rays
+                    tk, t0 = gexp(g), gexp(groups[k0])
+                    if tk is not None and t0 is not None and tk <= max(5*t0, 10.0):
+                        continue
                     if k != k0 and gcr[k] > max(5*gcr[k0] + 20, 100):
                         for i in g:
                             types[i] = 'science'
@@ -454,7 +621,8 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
             for i in lit:
                 f = feats[i]
                 if types[i] in ('flat', 'arc') or f['lineness'] >= 0.05 or \
-                        (f['dominance'] > 0.5 and f['lit'] < maxstarlit) or f['p99'] < 0.02*bmax:
+                        (f['dominance'] > 0.5 and f['lit'] < maxstarlit) or f['p99'] < 0.02*bmax \
+                        or not flat_shaped(f):
                     continue
                 agree = max(_corr(f['cross'], feats[j]['cross']) for j in primary)
                 if agree > 0.98:

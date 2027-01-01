@@ -51,15 +51,21 @@ def _contrast(profile, trim=0.05):
     -------
     float
         The 99.5th percentile of the absolute pixel-to-pixel step, divided
-        by the 1st-to-99th percentile range; 0.0 for a flat or too short
-        profile.
+        by the larger of the 1st-to-99th percentile range and the 99th
+        percentile level; 0.0 for a flat or too short profile.
+
+    Notes
+    -----
+    The level guards a profile that is nearly constant (a flat evenly lit
+    along the dispersion): divided by its own tiny range, its noise would
+    look as sharp as real edges.
     """
     p = np.asarray(profile, float)
     k = max(2, int(trim*p.size))
     p = p[k:p.size-k]
     if p.size < 5:
         return 0.0
-    level = np.percentile(p, 99) - np.percentile(p, 1)
+    level = max(np.percentile(p, 99) - np.percentile(p, 1), abs(np.percentile(p, 99)))
     if level <= 0:
         return 0.0
     return np.percentile(np.abs(np.diff(p)), 99.5)/level
@@ -137,12 +143,76 @@ def _regions(mask):
     return np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]-1
 
 
-def classify_profile(profile, wide=10.0):
+def _bump_shapes(profile, minprom=0.25, return_fill=False):
+    """Widths and flatness of the bumps of a profile, each on its own base.
+
+    Each prominent local maximum is measured relative to its own local
+    base (the higher of the two minima that separate it from taller
+    neighbors), so faint and bright bumps count alike, whatever the
+    brightness gradient and scattered light across the profile.
+
+    Parameters
+    ----------
+    profile : array_like
+        1D cross-dispersion profile.
+    minprom : float, optional
+        Smallest prominence kept, as a fraction of the bump's height above
+        zero; noise maxima on a flat top have almost none.  Default 0.25.
+        Bumps must also stand out by 5 times the noise and by 1% of the
+        profile's range.
+
+    Returns
+    -------
+    fwhm : numpy.ndarray
+        Width of each bump at half its prominence (pixels).
+    flatness : numpy.ndarray
+        Width at 80% of its prominence over the width at 20%: about 0.37
+        for a Gaussian, 0.7 or more for a flat-topped (slit) profile.
+    fill : numpy.ndarray
+        Only with `return_fill`: each bump's base (peak minus prominence)
+        over its peak, i.e. how far the light drops between it and its
+        neighbors: near 0 for separated apertures, 0.5 or more for a flat
+        through a diffuser.
+    """
+    from scipy.signal import find_peaks, peak_widths
+    p = median_filter(np.asarray(profile, float), 3, mode='nearest')
+    noise = _noise(p)
+    # at least 1% of the profile's range: noise in empty regions has a
+    # large prominence relative to its (near-zero) height
+    span = np.percentile(p, 99) - np.percentile(p, 1)
+    empty = (np.zeros(0),)*(3 if return_fill else 2)
+    pk, props = find_peaks(p, prominence=max(5*noise, 0.01*span, 1e-12))
+    if pk.size == 0:
+        return empty
+    prom = props['prominences']
+    if return_fill:
+        # bumps that stand out at all: a diffuser flat's bumps rise only
+        # ~25% above the light between them, so no minprom cut here
+        okf = p[pk] > 0
+        fill = (p[pk][okf] - prom[okf])/p[pk][okf]
+    keep = prom > minprom*np.abs(p[pk])
+    pk = pk[keep]
+    if pk.size == 0:
+        return (np.zeros(0), np.zeros(0), fill) if return_fill else empty
+    w50 = peak_widths(p, pk, rel_height=0.5)[0]
+    w20 = peak_widths(p, pk, rel_height=0.2)[0]
+    w80 = peak_widths(p, pk, rel_height=0.8)[0]
+    if return_fill:
+        return w50, w20/np.maximum(w80, 1e-12), fill
+    return w50, w20/np.maximum(w80, 1e-12)
+
+
+def classify_profile(profile, wide=10.0, flat=0.6, minwidth=4.0):
     """Decide 'fiber' or 'slit' from a cross-dispersion profile of a flat.
 
-    Regions above half the signal level (between the 5th and 99th
-    percentiles) are measured; if their median width is more than `wide`
-    pixels the apertures are slits.
+    The bumps of the profile are measured each on its own base
+    (:func:`_bump_shapes`).  The apertures are slits if their median width
+    is more than `wide` pixels, or if they are flat-topped (median
+    flatness above `flat`) and at least `minwidth` pixels wide: packed
+    echelle orders in a binned frame can be only ~10 pixels wide, but
+    their tops are flat where fiber profiles are peaked.  With fewer than
+    three bumps the regions above half the signal level (between the 5th
+    and 99th percentiles) are measured instead, with the width rule only.
 
     Parameters
     ----------
@@ -151,15 +221,26 @@ def classify_profile(profile, wide=10.0):
     wide : float, optional
         Median width (pixels) above which the apertures are slits.
         Default 10.0.
+    flat : float, optional
+        Median flatness above which narrower apertures are slits.
+        Default 0.6.
+    minwidth : float, optional
+        Narrowest median width (pixels) for the flatness rule.  Default 4.0.
 
     Returns
     -------
     kind : {'fiber', 'slit'}
         The aperture kind ('fiber' if the profile has no signal).
     width : float
-        Median width of the regions in pixels.
+        Median width of the bumps (or regions) in pixels.
     """
     p = np.asarray(profile, float)
+    w50, fl = _bump_shapes(p)
+    if w50.size >= 3:
+        w = float(np.median(w50))
+        f = float(np.median(fl))
+        slit = w > wide or (f > flat and w >= minwidth)
+        return ('slit' if slit else 'fiber'), w
     bg = np.percentile(p, 5)
     top = np.percentile(p, 99)
     if top <= bg:
@@ -307,7 +388,10 @@ def find_edges1d(p, nsigma=5.0, rel=0.1, minjump=None, plateau=5, mindist=3):
         return np.zeros(0), np.zeros(0)
     # local noise of the gradient (Poisson noise is larger on bright slit tops)
     r = g - median_filter(g, 7, mode='nearest')
-    local = 1.4826*median_filter(np.abs(r), 31, mode='nearest')
+    # the 25th percentile of |r| (0.319 sigma for Gaussian noise), not the
+    # median: between packed echelle orders a third of the pixels can be
+    # edges, which lift the median to the size of the edges themselves
+    local = percentile_filter(np.abs(r), 25, size=31, mode='nearest')/0.319
     local = np.maximum(local, _noise(p)*np.sqrt(2))
     gmax = np.max(np.abs(g))
     thresh = np.maximum(nsigma*local, rel*gmax)
@@ -333,9 +417,20 @@ def find_edges1d(p, nsigma=5.0, rel=0.1, minjump=None, plateau=5, mindist=3):
                 lo_side = p[max(c-1-plateau, 0):max(c-1, 1)]
                 hi_side = p[min(c+2, n-1):min(c+2+plateau, n)]
                 if lo_side.size and hi_side.size:
-                    a1, a2 = np.median(lo_side), np.median(hi_side)
-                    top = max(a1, a2)
-                    if top <= 0 or abs(a2 - a1) < minjump*top:
+                    # bright side: its median beyond the blur; dark side:
+                    # the lowest of the 3 pixels at the edge.  A gap between
+                    # packed echelle orders can be a single pixel wide, so a
+                    # median, or a window that skips the blur, would measure
+                    # the neighboring order; a wider minimum would reach
+                    # across a real edge into its gap and pass noise steps
+                    # on the top of a slit next to it
+                    if sign > 0:   # rising: p[c] dark, p[c+1] bright
+                        top = np.median(hi_side)
+                        dark = np.min(p[max(c-2, 0):c+1])
+                    else:          # falling: p[c] bright, p[c+1] dark
+                        top = np.median(lo_side)
+                        dark = np.min(p[c+1:min(c+4, n)])
+                    if top <= 0 or top - dark < minjump*top:
                         continue
             a, b, d = h[c-1], h[c], h[c+1]
             den = a - 2*b + d
@@ -930,7 +1025,19 @@ def refine_traces(image, aps, err=None, chunk=25.0, niter=2, maxdeg=3):
             px = np.concatenate([[float(xa)+ca*float(na[0])], px, [float(xb)+cb*float(nb[0])]])
             py = np.concatenate([[float(ya)+ca*float(na[1])], py, [float(yb)+cb*float(nb[1])]])
             nk = int(np.clip(px.size//4, 0, 40))
-            cl = Centerline.from_points(px, py, nknots=nk if px.size > 8 else None)
+            # a failed refit (non-finite points, or a path that doubles back
+            # on itself) keeps the trace as it was
+            if not (np.all(np.isfinite(px)) and np.all(np.isfinite(py))):
+                new.append(ap)
+                continue
+            try:
+                cl = Centerline.from_points(px, py, nknots=nk if px.size > 8 else None)
+            except (ValueError, FloatingPointError):
+                new.append(ap)
+                continue
+            if not np.isfinite(cl.length) or cl.length <= 0:
+                new.append(ap)
+                continue
             # width as a function of the new s
             snew, _ = cl.project(px[1:-1], py[1:-1])
             wg = ws[good]

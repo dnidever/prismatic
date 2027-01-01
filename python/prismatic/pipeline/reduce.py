@@ -345,6 +345,51 @@ def _err(im, rn, gain):
     return np.sqrt(rn**2 + np.maximum(im, 0)/gain)
 
 
+def _tracing_flats(ims, idx, names, log, tag, frac=0.5):
+    """Pick the flats that show the apertures sharply.
+
+    Some instruments take flats through a diffuser as well ("milky" flats,
+    e.g. Magellan MIKE), which blur the orders into each other; averaged
+    with the ordinary flats they fill the gaps between packed orders.  Each
+    flat is scored by how much sharper its profile is across the
+    dispersion than along it (:func:`prismatic.tracing.dispersion_axis`),
+    and flats scoring below `frac` of the best are left out.
+
+    Parameters
+    ----------
+    ims : list of numpy.ndarray
+        All images (bias subtracted).
+    idx : list of int
+        Indices of the setup's flats in `ims`.
+    names : list of str
+        Frame names, for the log.
+    log : ReductionLog
+        Log for the decision.
+    tag : str
+        Setup tag for the log.
+    frac : float, optional
+        Smallest score kept, relative to the best.  Default 0.5.
+
+    Returns
+    -------
+    list of int
+        The indices of the flats to trace on (at least one).
+    """
+    from ..tracing import dispersion_axis
+    if len(idx) < 2:
+        return list(idx)
+    score = np.array([dispersion_axis(ims[i])[1] for i in idx])
+    keep = [i for i, sc in zip(idx, score) if sc >= frac*score.max()]
+    drop = [i for i in idx if i not in keep]
+    if drop:
+        log.add('apertures', tag + ' flats',
+                'traced on {:d} of {:d} flats; {:d} diffuse ones left out'.format(
+                    len(keep), len(idx), len(drop)),
+                evidence={'left_out': [names[i] for i in drop],
+                          'sharpness': {names[i]: round(float(sc), 2) for i, sc in zip(idx, score)}})
+    return keep
+
+
 def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=True,
            max_overscan_frames=12, doppler=False, air=True, nproc=1, verbose=False,
            progress=None):
@@ -526,7 +571,10 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
     log.lap('detector', 'all')
 
     # --- 4. setups -----------------------------------------------------------------
-    setups = group_setups(types, feats, [im.shape for im in ims], log=log, names=names)
+    insts = [(str(f.header.get('INSTRUME')).strip() or None) if f.header.get('INSTRUME') is not None
+             else None for f in frames]
+    setups = group_setups(types, feats, [im.shape for im in ims], log=log, names=names,
+                          instruments=insts)
 
     refs = []
     if linelist is not None and solve_wavelength:
@@ -549,8 +597,9 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
             log.warn('apertures', tag, 'no flat: cannot find apertures')
             R.setups.append(s)
             continue
-        flat = combine([ims[i] for i in s['flat']], method='mean', scale=True)
-        ferr = _err(flat, rn, gain)/np.sqrt(len(s['flat']))
+        use = _tracing_flats(ims, s['flat'], names, log, tag)
+        flat = combine([ims[i] for i in use], method='mean', scale=True)
+        ferr = _err(flat, rn, gain)/np.sqrt(len(use))
         kind = overrides.get('kind', 'auto')
         aps = find_apertures(flat, err=ferr, kind=kind, axis=axis)
         s['kind'] = aps.meta.get('kind', kind)
