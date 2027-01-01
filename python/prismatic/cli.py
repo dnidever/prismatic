@@ -6,6 +6,7 @@ Usage follows the common ``tool <command> [options]`` style::
     prismatic classify RAWDIR [options]
     prismatic wavecal SPECTRUM -l LINELIST [options]
     prismatic log OUTDIR [--step STEP] [--warnings]
+    prismatic qa OUTDIR [--max-apertures N] [-j N]
     prismatic simulate OUTDIR [--kind fiber|slit] [--seed N] [--no-headers]
     prismatic version
 
@@ -310,7 +311,8 @@ def build_parser():
     -------
     argparse.ArgumentParser
         The parser, with the subcommands ``run`` (alias ``reduce``),
-        ``classify``, ``wavecal``, ``log``, ``simulate`` and ``version``.
+        ``classify``, ``wavecal``, ``log``, ``qa``, ``simulate`` and
+        ``version``.
         The chosen subcommand is stored in the ``command`` attribute.
     """
     from . import __version__
@@ -345,6 +347,8 @@ def build_parser():
                    help='the line list is in vacuum wavelengths (default: air)')
     r.add_argument('-j', '--nproc', type=int, default=1, metavar='N',
                    help='processes for extracting the science frames (Linux) and for the Doppler step (default: %(default)s)')
+    r.add_argument('--qa', action='store_true',
+                   help='also write the HTML QA report, OUTDIR/qa/index.html (see "prismatic qa")')
     _add_override_options(r)
     _add_output_options(r)
 
@@ -391,6 +395,23 @@ def build_parser():
                     help='only these steps, e.g. classify, detector, wavecal (repeatable)')
     lg.add_argument('-w', '--warnings', action='store_true', help='only warnings')
 
+    q = sub.add_parser('qa', help='write an HTML report for checking a reduction by eye',
+                       description='Write a static HTML report of a reduction to OUTDIR/qa/: the '
+                                   'frame table, warnings, apertures on the master flat, '
+                                   'wavelength solutions, LSF, the spectra of every frame and '
+                                   'stack, and the Doppler fits.  Open OUTDIR/qa/index.html in a '
+                                   'browser; no server is needed.')
+    q.add_argument('outdir', metavar='OUTDIR', help='product directory of "prismatic run"')
+    q.add_argument('-o', '--qadir', metavar='DIR', help='where to write the report '
+                   '(default: OUTDIR/qa)')
+    q.add_argument('--max-apertures', type=int, metavar='N',
+                   help='pages for at most N apertures per setup (default: all)')
+    q.add_argument('--per-image', type=int, default=24, metavar='N',
+                   help='spectra per grid image on the frame pages (default: %(default)s)')
+    q.add_argument('-j', '--nproc', type=int, default=1, metavar='N',
+                   help='processes for making the plots (default: %(default)s)')
+    _add_output_options(q)
+
     sm = sub.add_parser('simulate', help='write a synthetic night of raw frames',
                         description='Write a synthetic night (biases, darks, flats, arcs, '
                                     'science frames and a standard) with a known answer in '
@@ -412,7 +433,8 @@ def cmd_run(a):
     Calls :func:`~prismatic.reduce` with the line list (unless
     ``--no-wavelength``), the overrides and, with ``--doppler``, the
     Doppler step, then prints the summary and the number of warnings
-    unless ``--quiet``.
+    unless ``--quiet``.  With ``--qa``, also writes the HTML QA report
+    (:func:`prismatic.qa.make_report`) from the reduction in memory.
 
     Parameters
     ----------
@@ -453,6 +475,41 @@ def cmd_run(a):
         nwarn = sum(1 for e in R.log if e['decision'] == 'warning')
         print('products written to {}/  ({} warning{}; see "prismatic log {} -w")'.format(
             a.outdir.rstrip('/'), nwarn, '' if nwarn == 1 else 's', a.outdir))
+    if a.qa:
+        from .qa import make_report
+        index = make_report(a.outdir, reduction=R, nproc=a.nproc, verbose=a.verbose)
+        if not a.quiet:
+            print('QA report: {}'.format(index))
+    return 0
+
+
+def cmd_qa(a):
+    """Run ``prismatic qa``: write the HTML QA report of a product directory.
+
+    Parameters
+    ----------
+    a : argparse.Namespace
+        The parsed arguments.
+
+    Returns
+    -------
+    int
+        Exit status, 0.
+
+    Raises
+    ------
+    CLIError
+        If OUTDIR does not hold a reduction (no ``summary.json``).
+    """
+    from .qa import make_report
+    _check_exists(a.outdir)
+    if not os.path.exists(os.path.join(a.outdir, 'summary.json')):
+        raise CLIError('{}: no summary.json (not a "prismatic run" product directory)'.format(
+            a.outdir))
+    index = make_report(a.outdir, qadir=a.qadir, max_apertures=a.max_apertures,
+                        per_image=a.per_image, nproc=a.nproc, verbose=a.verbose)
+    if not a.quiet:
+        print('QA report: {}  (open it in a browser)'.format(index))
     return 0
 
 
@@ -695,7 +752,7 @@ def cmd_version(a):
 
 
 COMMANDS = {'run': cmd_run, 'reduce': cmd_run, 'classify': cmd_classify, 'wavecal': cmd_wavecal,
-            'log': cmd_log, 'simulate': cmd_simulate, 'version': cmd_version}
+            'log': cmd_log, 'qa': cmd_qa, 'simulate': cmd_simulate, 'version': cmd_version}
 
 
 def main(argv=None):

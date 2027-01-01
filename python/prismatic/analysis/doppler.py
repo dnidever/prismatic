@@ -362,14 +362,47 @@ def _degrade(wave, flux, err, mask, lsfpars, factor):
     return wb, fb, eb, bad, np.asarray(lsfpars, float)*factor
 
 
+def _model_arrays(specm, model):
+    """The normalized spectrum and best model of a Doppler fit, as plain arrays.
+
+    Parameters
+    ----------
+    specm : doppler.Spec1D
+        The continuum-normalized observed spectrum as Doppler fitted it.
+    model : doppler.Spec1D
+        Doppler's best model, on the same samples.
+
+    Returns
+    -------
+    dict
+        ``wave`` (A), ``flux``, ``err``, ``model`` (float32) and ``mask``
+        (bool, True where the sample was not fitted), all 1-D and sorted by
+        wavelength (the orders of a multi-order spectrum one after another).
+    """
+    w = np.asarray(specm.wave, float).ravel()
+    f = np.asarray(specm.flux, float).ravel()
+    e = np.asarray(specm.err, float).ravel()
+    m = np.asarray(model.flux, float).ravel()
+    if getattr(specm, 'mask', None) is not None:
+        bad = np.asarray(specm.mask, bool).ravel()
+    else:
+        bad = np.zeros(w.size, bool)
+    bad = bad | ~np.isfinite(f) | ~np.isfinite(e) | (e <= 0) | (e > 1e20)
+    o = np.argsort(w)
+    return {'wave': w[o].astype(np.float32), 'flux': f[o].astype(np.float32),
+            'err': np.where(bad, np.nan, e)[o].astype(np.float32),
+            'model': m[o].astype(np.float32), 'mask': bad[o]}
+
+
 def _fit_one(args):
     """Fit one spectrum with Doppler (worker for :func:`fit_stars`).
 
     Parameters
     ----------
     args : tuple
-        ``(wave, flux, err, mask, lsfpars, bc, air, header)``; arrays are
-        sorted by increasing wavelength.
+        ``(wave, flux, err, mask, lsfpars, bc, air, header)``, optionally
+        followed by ``keep_model`` (bool, default False); arrays are sorted
+        by increasing wavelength.
 
     Returns
     -------
@@ -379,8 +412,13 @@ def _fit_one(args):
         chi2_flat), ``degrade`` (the factor by which the resolution was
         lowered to match the model grid, 1.0 if not; see
         :func:`_degrade`), and ``error`` (a message, or '' on success).
+        With ``keep_model``, also ``model``: a dict of float32 arrays
+        ``wave`` (A), ``flux`` and ``err`` (the continuum-normalized
+        spectrum Doppler fitted), ``model`` (its best model, same
+        normalization) and ``mask`` (bool, True where not fitted).
     """
-    wave, flux, err, mask, lsfpars, bc, air, header = args
+    wave, flux, err, mask, lsfpars, bc, air, header = args[:8]
+    keep_model = bool(args[8]) if len(args) > 8 else False
     import warnings
     out = {'error': ''}
     try:
@@ -411,13 +449,15 @@ def _fit_one(args):
         for k in ('vrel', 'vrelerr', 'teff', 'tefferr', 'logg', 'loggerr', 'feh', 'feherr', 'chisq'):
             out[k] = float(r[k]) if k in r.dtype.names else _NAN
         out['feature_sigma'], out['chi2_model'], out['chi2_flat'] = _feature_sigma(specm, model)
+        if keep_model:
+            out['model'] = _model_arrays(specm, model)
     except Exception as e:
         out['error'] = '{}: {}'.format(type(e).__name__, e)
     return out
 
 
 def fit_stars(spectra, lsf=None, header=None, frame=None, air=True, snrmin=3.0,
-              min_sigma=10.0, nproc=1, log=None, mask_sky=True):
+              min_sigma=10.0, nproc=1, log=None, mask_sky=True, models=None):
     """Fit wavelength-calibrated spectra with Doppler and decide which are stars.
 
     Parameters
@@ -453,6 +493,10 @@ def fit_stars(spectra, lsf=None, header=None, frame=None, air=True, snrmin=3.0,
         subtracted sky, ``spec.sky``, stands out above its running median):
         a star's model has neither, and long exposures fitted with them
         give velocities off by hundreds of km/s.  Default True.
+    models : dict, optional
+        If given, filled with spectrum id (str) -> the normalized spectrum
+        and best model of each successful fit (see :func:`_model_arrays`),
+        for plots (:mod:`prismatic.qa`).  Default None (models not kept).
 
     Returns
     -------
@@ -513,7 +557,8 @@ def fit_stars(spectra, lsf=None, header=None, frame=None, air=True, snrmin=3.0,
         flux = np.where(good, flux, 0.0)
         coefs, src = _lsf_sigma_coefs(sp, lsf, k)
         row['lsf_from'] = src
-        jobs.append((k, (wave[order], flux[order], err[order], bad[order], coefs, bc, air, None)))
+        jobs.append((k, (wave[order], flux[order], err[order], bad[order], coefs, bc, air, None,
+                         models is not None)))
     if nproc > 1 and len(jobs) > 1:
         from multiprocessing import get_context
         with get_context('spawn').Pool(nproc) as pool:
@@ -529,6 +574,8 @@ def fit_stars(spectra, lsf=None, header=None, frame=None, air=True, snrmin=3.0,
                     'chisq', 'feature_sigma', 'chi2_flat'):
             row[key] = res.get(key, _NAN)
         row['degrade'] = res.get('degrade', 1.0)
+        if models is not None and 'model' in res:
+            models[row['id']] = res['model']
         if bc is not None:
             row['vhelio'] = row['vrel'] + bc
         star = (np.isfinite(row['feature_sigma']) and row['feature_sigma'] >= min_sigma

@@ -14,5 +14,6 @@ API reference
    wavecal
    calib
    analysis
+   qa
    simulate
    cli

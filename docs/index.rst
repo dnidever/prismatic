@@ -38,6 +38,7 @@ them can be overridden.
    quickstart
    pipeline
    cli
+   qa
 
 .. toctree::
    :maxdepth: 2
