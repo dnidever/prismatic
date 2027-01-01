@@ -78,9 +78,14 @@ slits on 8 chips) stays quick to make and to open:
   and stack. ``-j N`` (``make_report(..., nproc=N)``) makes them in ``N``
   processes.
 
-With ``-j 8`` on Tempest, reports from the real-data benchmarks took 26 s for
-M2FS (108 fibers, 8 exposures and a stack), 26 s for MIKE (two arms, 18
-exposures), 6 s for FIRE and 38 s for an IMACS mosaic (8 chips, ~350 slits).
+The PNGs are written with a 64-color palette (256 for the images), which makes
+plots of noisy spectra about three times smaller.
+
+With ``-j 8`` on Tempest, reports from the real-data benchmarks took 27 s and
+20 MB for M2FS (108 fibers, 8 exposures and a stack), 27 s and 22 MB for MIKE
+(two arms), 6 s for FIRE, 54 s and 29 MB for an IMACS mosaic (8 chips, ~350
+slits), and 44 s and 42 MB for a MIKE night reduced with ``--doppler`` (Doppler
+fit plots for 35 orders in 16 exposures).
 
 ``--max-apertures N`` limits the aperture pages per setup, and ``--per-image``
 sets the number of spectra per grid image.

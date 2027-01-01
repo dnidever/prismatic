@@ -34,7 +34,7 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .filter { margin: 4px 0; font-size: 12px; }
 .cards { display: flex; flex-wrap: wrap; gap: 14px; }
 .card { background: #fff; border: 1px solid #ddd; padding: 8px; width: 340px; }
-.card img { width: 100%; }
+.card img { max-width: 100%; max-height: 420px; display: block; margin: 0 auto; }
 .card .nums { font-size: 12px; color: #444; }
 img.plot { max-width: 100%; border: 1px solid #ddd; background: #fff; }
 .grid img { max-width: 100%; border: 1px solid #ddd; margin-bottom: 8px; background: #fff; }

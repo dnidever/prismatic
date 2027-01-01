@@ -33,8 +33,13 @@ def _pyplot():
     return plt
 
 
-def _save(fig, path, dpi=80):
-    """Save a figure as PNG and close it.
+def _save(fig, path, dpi=80, colors=64):
+    """Save a figure as a palette PNG and close it.
+
+    The rendered image is reduced to `colors` colors (median cut) before
+    it is written: plots of noisy spectra fill their panels with
+    anti-aliased lines, and a palette makes their files about three times
+    smaller with no visible change.
 
     Parameters
     ----------
@@ -44,9 +49,22 @@ def _save(fig, path, dpi=80):
         Output PNG file.
     dpi : int, optional
         Resolution.  Default 80.
+    colors : int or None, optional
+        Number of palette colors (at most 256); None writes a full-color
+        PNG.  Default 64.
     """
     plt = _pyplot()
-    fig.savefig(path, dpi=dpi)
+    try:
+        if colors is None:
+            raise ValueError('full color')
+        from PIL import Image
+        fig.set_dpi(dpi)
+        fig.canvas.draw()
+        rgb = np.asarray(fig.canvas.buffer_rgba())[..., :3]
+        Image.fromarray(np.ascontiguousarray(rgb)).quantize(
+            colors=int(colors), method=Image.Quantize.MEDIANCUT).save(path)
+    except Exception:
+        fig.savefig(path, dpi=dpi)
     plt.close(fig)
 
 
@@ -237,7 +255,7 @@ def plot_apertures(image, apertures, path, binning=1, thumb=None, thumb_width=64
         ax.set_axis_off()
         if title and fs:
             fig.text(0.01, 1 - 0.15/(h_in + 0.3), title, fontsize=9, va='center')
-        _save(fig, out, dpi=100)
+        _save(fig, out, dpi=100, colors=256)
 
 
 def plot_wave_summary(apt, lines, path, title=''):
@@ -540,9 +558,10 @@ def plot_doppler(fits_, path, title='', nmax=2500):
         axr.set_ylabel('resid.', fontsize=8)
         if k == n - 1:
             axr.set_xlabel('wavelength (A)')
+    h = 2.4*n + 0.5
     if title:
-        fig.suptitle(title, fontsize=10)
-    fig.subplots_adjust(left=0.08, right=0.98, top=1 - 0.35/(2.4*n + 0.5), bottom=0.6/(2.4*n + 0.5))
+        fig.suptitle(title, fontsize=10, y=1 - 0.1/h, va='top')
+    fig.subplots_adjust(left=0.08, right=0.98, top=1 - 0.4/h, bottom=0.6/h)
     _save(fig, path)
 
 
