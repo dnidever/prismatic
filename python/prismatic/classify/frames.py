@@ -1,4 +1,4 @@
-"""Frame classification from the pixels: bias, dark, flat, arc, science, standard.
+"""Frame classification from the pixels: bias, dark, flat, arc, science, standard, image.
 
 This is stage 1 of the plan in DESIGN.md section 6: features plus rules.
 It needs no training data, and every decision comes with its evidence.
@@ -27,6 +27,16 @@ Features of each frame, after overscan subtraction:
   the detector).
 - **dom_width**: width of the dominant region as a fraction of the
   cross-dispersion axis (evidence only).
+- **along / across**: correlation of the small-scale structure of the
+  frame with itself shifted by 8 pixels along / across the dispersion.
+  Spectra (traces, continua, lit slits) are smooth along the dispersion
+  (about 0.99); a direct image (a field or mask-alignment image taken
+  without the disperser) has structure only on the scale of the seeing
+  or the slit, so both are low.  So are the dots of an echelle arc, and
+  neighboring echelle orders do not agree (**band_agreement**) either, so
+  these are evidence only: a frame is typed ``'image'`` (and not reduced)
+  when its header says the disperser was out of the beam
+  (:func:`prismatic.io.frames.imaging_mode`).
 - **topflat**: how flat-topped the apertures are across the dispersion, in
   a narrow band in the middle of the dispersion (median over the bumps of
   the profile of their width at 80% over their width at 20% of their
@@ -53,7 +63,7 @@ from ..tracing import dispersion_axis
 
 __all__ = ['frame_features', 'classify_frames', 'TYPES']
 
-TYPES = ('bias', 'dark', 'flat', 'arc', 'science', 'standard')
+TYPES = ('bias', 'dark', 'flat', 'arc', 'science', 'standard', 'image')
 
 
 def frame_features(im, rn, axis=None, gain=1.0):
@@ -103,28 +113,59 @@ def frame_features(im, rn, axis=None, gain=1.0):
     # lineness along each axis; the dispersion is the axis along which the
     # light is smooth in flats and continuum frames
     lin = {}
+    f['_by_axis'] = {}
     for ax in ('x', 'y'):
-        band_ax, cross_ax, spec_ax, floor_ax, lin[ax] = _lineness(clean if ax == 'x' else clean.T,
-                                                                   base)
-        if ax == (axis or 'x'):
-            cross, spec, floor, band = cross_ax, spec_ax, floor_ax, band_ax
+        band_ax, cross_ax, spec_ax, floor_ax, lin[ax], agree_ax = _lineness(
+            clean if ax == 'x' else clean.T, base)
+        f['_by_axis'][ax] = (band_ax, cross_ax, spec_ax, floor_ax, agree_ax)
     f['lineness_x'], f['lineness_y'] = lin['x'], lin['y']
+    # small-scale structure along each axis: spectra are smooth along the
+    # dispersion, direct images are not
+    f['lagcorr'] = _lag_correlation(clean)
     if axis is None:
         ax, conf = dispersion_axis(clean)
         f['axis_vote'] = (ax, float(conf))
         axis = 'x'
+    _set_axis(f, clean, axis)
+    return f
+
+
+def _set_axis(f, im, axis):
+    """Fill in the features of a frame that depend on the dispersion axis.
+
+    Parameters
+    ----------
+    f : dict
+        Features from :func:`frame_features` (with ``'_by_axis'``); updated
+        in place.
+    im : numpy.ndarray
+        The overscan-subtracted image (cosmic rays removed, or not: the
+        features used here are medians and sums over many pixels).
+    axis : {'x', 'y'}
+        Dispersion axis.
+
+    Returns
+    -------
+    dict
+        `f`.
+    """
+    band, cross, spec, floor, agree = f['_by_axis'][axis]
+    f['band_agreement'] = agree
     f['axis'] = axis
     f['cross'] = cross
     # shapes above the dark level (the 1st percentile: unlit corners and
     # gaps), not above 'base', which is itself lit when a flat through a
     # diffuser lights most of the detector
-    f['topflat'], f['nbumps'], f['fill'] = _topflat(clean - np.percentile(clean, 1), axis)
+    f['topflat'], f['nbumps'], f['fill'] = _topflat(im - np.percentile(im, 1), axis)
     f['spec'] = spec
     # the type rules use the band lineness along the dispersion; the axis
     # vote uses the whole-frame values in 'lineness_x' and 'lineness_y'
     f['lineness'] = band
     # continuum floor: arcs are dark between their lines, science is not
     f['floor'] = floor
+    # structure along the dispersion (see _lag_correlation)
+    f['along'] = f['lagcorr'][axis]
+    f['across'] = f['lagcorr']['y' if axis == 'x' else 'x']
     crow = cross - np.median(cross[cross < np.percentile(cross, 30)]) if cross.size > 3 else cross
     # dominance: share of the cross-dispersion light in the brightest region
     c = np.clip(crow, 0, None)
@@ -259,7 +300,7 @@ def _faint_signal(im, axis, biasprof=None, nsig=8.0):
 def _lineness(work, base, band=32):
     """Measure the lineness of an image with the dispersion along axis 1.
 
-    The lit rows (above 30% of the peak of the cross profile) are split into
+    The lit rows (above 30% of the 95th percentile of the cross profile) are split into
     bands of `band` rows.  In each band, the spectrum is the mean of its lit
     rows minus `base`, and lineness is the positive part of the spectrum
     minus its 31-pixel running median, divided by the positive part of the
@@ -289,6 +330,11 @@ def _lineness(work, base, band=32):
     floor : float
         Median over the bands of the 20th percentile of the band spectrum
         relative to its 99th percentile.
+    agree : float
+        Median correlation of the narrow features (spectrum minus its
+        31-pixel running median) of neighboring bands, over shifts of up to
+        3 pixels (NaN with fewer than two bands).  Arc lines continue from
+        band to band; the stars of a direct image do not.
     whole : float
         Lineness of the spectrum of all lit rows together.  This is the
         value used to vote for the dispersion axis: arc lines are smooth
@@ -297,7 +343,12 @@ def _lineness(work, base, band=32):
     """
     cross = np.mean(work, axis=1)
     crow = cross - np.median(cross[cross < np.percentile(cross, 30)]) if cross.size > 3 else cross
-    lit_rows = crow > 0.3*np.max(crow) if np.max(crow) > 0 else np.zeros(cross.size, bool)
+    # lit rows: above 30% of the 95th percentile of the profile, not of its
+    # peak: one much brighter feature (the wide mask-alignment boxes of an
+    # IMACS slit mask, found 2026-12-31) would otherwise leave only its own
+    # rows, whose broad lines look smooth
+    top = np.percentile(crow, 95) if crow.size > 3 else np.max(crow)
+    lit_rows = crow > 0.3*top if top > 0 else np.zeros(cross.size, bool)
     if lit_rows.sum() < 1:
         lit_rows = crow >= np.percentile(crow, 90)
     spec = np.mean(work[lit_rows], axis=0) - base
@@ -311,18 +362,68 @@ def _lineness(work, base, band=32):
         return (float(pos/tot) if tot > 0 else 0.0,
                 float(np.percentile(sp, 20)/p99) if p99 > 0 else 0.0)
 
-    vals = []
+    vals, specs = [], []
     rows_all = np.nonzero(lit_rows)[0]
     for y0 in range(0, work.shape[0], band):
         rows = rows_all[(rows_all >= y0) & (rows_all < y0 + band)]
         if rows.size >= min(4, rows_all.size):
-            vals.append(measure(np.mean(work[rows], axis=0) - base))
+            sp = np.mean(work[rows], axis=0) - base
+            vals.append(measure(sp))
+            specs.append(sp)
     if not vals:
         vals = [measure(spec)]
     lineness = float(np.median([v[0] for v in vals]))
     floor = float(np.median([v[1] for v in vals]))
     whole = measure(spec)[0]
-    return lineness, cross, spec, floor, whole
+    # neighboring bands see the same arc lines; the stars of a direct image
+    # differ from band to band (at most 16 pairs, spread over the frame)
+    pairs = list(range(len(specs) - 1))
+    if len(pairs) > 16:
+        pairs = [pairs[k] for k in np.linspace(0, len(pairs) - 1, 16).astype(int)]
+    agree = (float(np.median([_corr(specs[k] - median_filter(specs[k], 31, mode='nearest'),
+                                    specs[k+1] - median_filter(specs[k+1], 31, mode='nearest'),
+                                    maxlag=3) for k in pairs])) if pairs else float('nan'))
+    return lineness, cross, spec, floor, whole, agree
+
+
+def _lag_correlation(im, lag=8, size=25):
+    """Correlation of the small-scale structure of an image with itself, shifted.
+
+    The image minus its `size`-pixel running mean is correlated with itself
+    shifted by `lag` pixels, along each axis.  Spectra are smooth along the
+    dispersion (a trace, a continuum, a flat-lit slit), so their structure
+    correlates far along it (0.99 for IMACS science frames and flats).  A
+    direct image (stars, or the holes of a slit mask) has structure only
+    on the scale of the seeing or the slit, along neither axis.
+
+    Parameters
+    ----------
+    im : numpy.ndarray
+        2D image.
+    lag : int, optional
+        Shift in pixels.  Default 8.
+    size : int, optional
+        Width of the running mean removed first.  Default 25.
+
+    Returns
+    -------
+    dict
+        ``{'x': r_x, 'y': r_y}``: the correlation for a shift along x
+        (axis 1) and along y (axis 0), each from -1 to 1 (0 for an image
+        without structure).
+    """
+    from scipy.ndimage import uniform_filter
+    h = im - uniform_filter(im, size, mode='nearest')
+    out = {}
+    for ax, key in ((1, 'x'), (0, 'y')):
+        if h.shape[ax] <= lag:
+            out[key] = 0.0
+            continue
+        a = np.take(h, np.arange(h.shape[ax] - lag), axis=ax)
+        b = np.take(h, np.arange(lag, h.shape[ax]), axis=ax)
+        den = np.sqrt(np.sum(a*a)*np.sum(b*b))
+        out[key] = float(np.sum(a*b)/den) if den > 0 else 0.0
+    return out
 
 
 def _groups(items, linked):
@@ -466,11 +567,10 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
                 confidence=votes[axis]/tot if tot > 0 else 0.5,
                 evidence={'votes': votes, 'method': method})
     # recompute the axis-dependent features with the common axis
+    # (from the values kept for both axes: no second pass over the pixels)
     for i, f in enumerate(feats):
         if f['axis'] != axis:
-            g = frame_features(images[i], rn, axis=axis)
-            g['axis_vote'] = f['axis_vote']
-            feats[i] = g
+            _set_axis(f, np.asarray(images[i], float), axis)
 
     types = [None]*n
     conf = np.zeros(n)
@@ -545,6 +645,7 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
         for i in lit:
             f = feats[i]
             ev = {'lit': f['lit'], 'lineness': f['lineness'], 'p99': f['p99'],
+                  'along': f['along'], 'across': f['across'],
                   'dominance': f['dominance'], 'dom_width': f.get('dom_width', 0.0),
                   'crs': f['crs'], 'exptime': exptimes[i], 'topflat': f.get('topflat'),
                   'fill': f.get('fill')}
@@ -556,6 +657,11 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
             L = f['lineness']
             fl = f['floor']
             ev['floor'] = fl
+            # (along, across and band_agreement are kept as evidence only: a
+            # direct image of stars and an echelle arc look the same to them,
+            # and to a footprint test against the flats, so direct images are
+            # recognized from the header; see the cross-check below)
+            ev['band_agreement'] = f.get('band_agreement')
             if L > 0.6 and fl < 0.03 or (L > 0.35 and fl < 0.01):
                 types[i] = 'arc'
                 conf[i] = float(min(0.95, 0.6 + (L - 0.35) + 5*(0.03 - fl)))
@@ -617,6 +723,27 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
                     conf[i] = min(0.99, conf[i] + 0.1)
                 else:
                     conf[i] *= 0.7
+        # an arc with a continuum under it (FIRE's "ThAr twilight spectrum",
+        # and the 10.6 s ThAr frames between its science exposures:
+        # lineness 0.52-0.59, just under the arc cut) fails the arc rule.  A
+        # line-rich frame whose lines are those of an arc, exposed no longer
+        # than twice that arc, is an arc; sky lines need long exposures (FIRE
+        # 159 s science frames also correlate with the arcs at 0.99).
+        if arcs:
+            for i in lit:
+                t = exptimes[i]
+                if types[i] != 'science' or not feats[i]['lineness'] > 0.35 or t is None:
+                    continue
+                cs = [(_corr(feats[i]['spec'], feats[j]['spec']), j) for j in arcs]
+                best, jb = max(cs)
+                tb = exptimes[jb]
+                if best > 0.9 and tb is not None and t <= 2*tb:
+                    types[i] = 'arc'
+                    conf[i] = 0.75
+                    evid[i]['arc_agreement'] = float(best)
+                    evid[i]['note'] = ('the lines of an arc ({:s}, agreement {:.2f}) over a '
+                                       'continuum (floor {:.3f}), exposed {:.0f} s (that arc {:.0f} s)'
+                                       .format(str(names[jb]), best, feats[i]['floor'], t, tb))
         # a dimmer flat (a second, fainter lamp) fails the brightness test
         # but lights the detector exactly as the flats do: a smooth frame
         # whose cross-dispersion profile matches a flat's is a flat.  Only
@@ -625,7 +752,7 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
         if primary:
             for i in lit:
                 f = feats[i]
-                if types[i] in ('flat', 'arc') or f['lineness'] >= 0.05 or \
+                if types[i] in ('flat', 'arc', 'image') or not f['lineness'] < 0.05 or \
                         (f['dominance'] > 0.5 and f['lit'] < maxstarlit) or f['p99'] < 0.02*bmax \
                         or not flat_shaped(f):
                     continue
@@ -656,6 +783,18 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
                         evidence={'auto': types[i], 'header': h}, source='override')
             types[i] = overrides[names[i]]
             conf[i] = 1.0
+            continue
+        if h == 'image':
+            # the header says the disperser was out of the beam (IMACS
+            # DISPERSR = 'f/2-Imaging'): not a spectrum, whatever the pixels
+            # look like.  The pixels cannot tell a field of stars from the
+            # dots of an echelle arc, so this call is left to the header.
+            if log is not None:
+                log.add('classify', names[i], 'image', confidence=0.9, evidence=evid[i],
+                        source='header', note='no disperser in the beam: a direct image '
+                        '(pixels: {:s}, {:.0%})'.format(str(types[i]), conf[i]))
+            types[i] = 'image'
+            conf[i] = 0.9
             continue
         if h is not None:
             same = (h == types[i]) or ({h, types[i]} <= {'science', 'standard'})

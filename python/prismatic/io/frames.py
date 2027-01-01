@@ -106,6 +106,55 @@ def header_type(value):
     return None
 
 
+# header cards naming the disperser (grism, grating) in the beam
+DISPERSER_KEYS = ('DISPERSR', 'DISPERSER', 'GRISM', 'GRATING', 'GRATNAME', 'GRISMNAM',
+                  'DISPNAME')
+# words in such a card that mean no disperser: an imaging mode
+_IMAGING_WORDS = {'imaging', 'image', 'mirror', 'open', 'clear', 'none', 'empty'}
+
+
+def imaging_mode(header):
+    """Whether the header says the exposure was taken without a disperser.
+
+    Imaging spectrographs (Magellan IMACS, for example) take direct images
+    of the field or of the slit mask with the grism out of the beam; IMACS
+    then writes ``DISPERSR = 'f/2-Imaging'``.  Such frames are not spectra.
+    The pixels alone cannot tell a field of stars from the dots of an
+    echelle arc, so this call is left to the header.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header or dict
+        The frame's header.
+
+    Returns
+    -------
+    bool
+        True if at least one disperser card (:data:`DISPERSER_KEYS`) is
+        present and every one present names an imaging mode (a word such
+        as 'Imaging', 'Mirror', 'Open', 'Clear' or 'None'); False
+        otherwise.  ``GRISM = 'Open'`` beside ``GRATING = '600l'`` is a
+        spectrum.
+
+    Examples
+    --------
+    >>> imaging_mode({'DISPERSR': 'f/2-Imaging'})
+    True
+    >>> imaging_mode({'DISPERSR': 'Gri-300-26.7'})
+    False
+    >>> imaging_mode({'OBJECT': 'M31'})
+    False
+    """
+    vals = [header[k] for k in DISPERSER_KEYS if k in header]
+    if not vals:
+        return False
+    for v in vals:
+        words = set(re.findall(r'[a-z]+', str(v).lower()))
+        if not words & _IMAGING_WORDS:
+            return False
+    return True
+
+
 class Frame:
     """One raw exposure.
 
@@ -143,7 +192,9 @@ class Frame:
     header_type : str or None
         Type suggested by the header (a hint), from :func:`header_type`;
         when the type keyword is missing or generic ('Object'), a
-        calibration named in OBJECT (:func:`object_type`) is used.
+        calibration named in OBJECT (:func:`object_type`) is used; a
+        frame taken without a disperser (:func:`imaging_mode`) is
+        ``'image'``.
     date : str or None
         Observation date from the first date keyword found.
     object : str or None
@@ -200,6 +251,9 @@ class Frame:
             ot = object_type(h['OBJECT'])
             if ot is not None:
                 self.header_type = ot
+        # no disperser in the beam: a direct image, whatever the type card says
+        if imaging_mode(h):
+            self.header_type = 'image'
         self.date = next((str(h[k]) for k in DATE_KEYS if k in h), None)
         self.object = str(h['OBJECT']) if 'OBJECT' in h else None
         self.readnoise = None

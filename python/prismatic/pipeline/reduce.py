@@ -11,7 +11,8 @@ The steps, each recorded in the decision log:
 1. Read every frame.  Exposures written as one file per amplifier are
    assembled (:func:`prismatic.io.assemble_frames`).  Find the overscan
    from the pixels and subtract it.
-2. Classify the frames (bias, dark, flat, arc, science, standard) from
+2. Classify the frames (bias, dark, flat, arc, science, standard, or a
+   direct image taken without the disperser, which is not reduced) from
    pixel features.  The headers are only a cross-check.
 3. Detector basics: master bias, read noise from bias pairs, dark rate,
    and gain from flat pairs (photon transfer).  Header values are used only
@@ -35,12 +36,13 @@ The steps, each recorded in the decision log:
 """
 
 import os
+import re
 import sys
 import time
 import json
 import numpy as np
 
-from ..io import read_frames, Frame, assemble_frames
+from ..io import read_frames, Frame, assemble_frames, split_detectors
 from ..detector import (find_overscan, subtract_overscan, read_noise, measure_gain,
                         combine)
 from ..classify import classify_frames, group_setups
@@ -91,6 +93,12 @@ class Reduction:
         (:func:`prismatic.analysis.fit_stars`): star or not, radial
         velocity, Teff, log g and [Fe/H] for every spectrum.  Empty unless
         ``reduce(..., doppler=True)``.
+    parts : dict
+        For a mosaic of separate detectors (:func:`prismatic.io.split_detectors`):
+        detector id -> the Reduction of that detector alone.  The other
+        attributes then hold everything of all detectors together (each
+        setup with a ``'detector'`` key, each log subject prefixed with
+        ``'chip<id>/'``).  Empty for a single detector.
     """
 
     def __init__(self):
@@ -105,6 +113,7 @@ class Reduction:
         self.calibrated = {}
         self.stacks = {}
         self.stars = {}
+        self.parts = {}
 
     def frame_table(self):
         """Make a table of the frames.
@@ -135,6 +144,13 @@ class Reduction:
         str
             The summary.
         """
+        if self.parts:
+            out = ['Prismatic reduction: {:d} frames on {:d} detectors'.format(
+                len(self.frames), len(self.parts))]
+            for det, p in self.parts.items():
+                out.append('detector {}:'.format(det))
+                out.extend('  ' + line for line in p.summary().split('\n'))
+            return '\n'.join(out)
         out = ['Prismatic reduction: {:d} frames'.format(len(self.frames))]
         counts = {}
         for t in self.types:
@@ -201,6 +217,8 @@ class Reduction:
             spectra); ``'nwarnings'``; ``'timing'`` (step -> total seconds)
             and ``'time_total'`` (seconds).
         """
+        if self.parts:
+            return self._mosaic_metrics()
         names = [f.name for f in self.frames]
         m = {'nframes': len(self.frames),
              'types': {n: t for n, t in zip(names, self.types)}, 'setups': []}
@@ -231,6 +249,33 @@ class Reduction:
         m['time_total'] = round(sum(t for t, n in tm.values()), 1)
         return m
 
+    def _mosaic_metrics(self):
+        """The :meth:`metrics` of a mosaic: those of every detector together.
+
+        Returns
+        -------
+        dict
+            As :meth:`metrics`, with the setups of all detectors in one list
+            (each with a ``'detector'`` key), the frame types, stacks and
+            stars of all detectors, the warnings and step times summed, and
+            ``'detectors'``: the detector ids.
+        """
+        m = {'nframes': len(self.frames), 'types': {}, 'setups': [], 'stacks': {}, 'stars': {},
+             'nwarnings': sum(1 for e in self.log if e['decision'] == 'warning'
+                              and not str(e['subject']).startswith('chip')),
+             'timing': {}, 'detectors': [str(d) for d in self.parts]}
+        for det, p in self.parts.items():
+            pm = p.metrics()
+            m['types'].update(pm['types'])
+            m['setups'].extend(dict(st, detector=str(det)) for st in pm['setups'])
+            m['stacks'].update(pm['stacks'])
+            m['stars'].update(pm['stars'])
+            m['nwarnings'] += pm['nwarnings']
+            for k, t in pm['timing'].items():
+                m['timing'][k] = round(m['timing'].get(k, 0.0) + t, 1)
+        m['time_total'] = round(sum(m['timing'].values()), 1)
+        return m
+
     def write(self, outdir, overwrite=True):
         """Write the decision log, the frame table, apertures and spectra.
 
@@ -241,7 +286,10 @@ class Reduction:
         ``spec_<frame>.fits`` for each extracted frame,
         ``stack_<first>+<n>.fits`` for each stack of exposures, and
         ``stars_<frame>.fits`` (the Doppler results, also for stacks) plus
-        ``stars.fits`` (all of them) when the Doppler step was run.
+        ``stars.fits`` (all of them) when the Doppler step was run.  For a
+        mosaic of separate detectors, each detector's products go to
+        ``chip<id>/`` and the log, summary, frame table and ``stars.fits``
+        of all detectors to `outdir` itself.
 
         Parameters
         ----------
@@ -251,6 +299,20 @@ class Reduction:
             Overwrite existing files.  Default True.
         """
         os.makedirs(outdir, exist_ok=True)
+        if self.parts:
+            # a mosaic: each detector's products in its own directory,
+            # and the log, summary, frame table and stars of all of them here
+            for det, p in self.parts.items():
+                p.write(os.path.join(outdir, 'chip{}'.format(det)), overwrite=overwrite)
+            self.log.write(os.path.join(outdir, 'decisions.json'))
+            with open(os.path.join(outdir, 'summary.json'), 'w') as f:
+                json.dump(_plain(self.metrics()), f, indent=1)
+            self.frame_table().write(os.path.join(outdir, 'frames.ecsv'), overwrite=overwrite)
+            if self.stars:
+                from astropy.table import vstack
+                vstack(list(self.stars.values())).write(os.path.join(outdir, 'stars.fits'),
+                                                        overwrite=overwrite)
+            return
         self.log.write(os.path.join(outdir, 'decisions.json'))
         with open(os.path.join(outdir, 'summary.json'), 'w') as f:
             json.dump(_plain(self.metrics()), f, indent=1)
@@ -464,6 +526,13 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
         if getattr(f, 'bad_cards', None):
             log.warn('ingest', f.name, 'unparsable header cards left out: {}'.format(
                 ', '.join(f.bad_cards)))
+    # a mosaic of separate detectors (e.g. IMACS): each chip on its own
+    parts = split_detectors(frames, log=log)
+    if len(parts) > 1:
+        return _reduce_detectors(parts, R, linelist=linelist, overrides=overrides, outdir=outdir,
+                                 solve_wavelength=solve_wavelength,
+                                 max_overscan_frames=max_overscan_frames, doppler=doppler,
+                                 air=air, nproc=nproc, verbose=verbose, progress=progress)
     # exposures written as one file per amplifier are put together first
     frames, amp_layout = assemble_frames(frames, log=log)
     R.frames = frames
@@ -505,7 +574,11 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
     R.types, R.confidence = types, conf
     log.lap('classify', 'all')
     idx = {t: [i for i, x in enumerate(types) if x == t] for t in
-           ('bias', 'dark', 'flat', 'arc', 'science', 'standard')}
+           ('bias', 'dark', 'flat', 'arc', 'science', 'standard', 'image')}
+    if idx['image']:
+        # direct images (no disperser) are recognized but not reduced
+        log.add('classify', 'images', '{:d} direct images: not reduced'.format(len(idx['image'])),
+                evidence={'names': [names[i] for i in idx['image']]})
 
     # --- 3. detector basics ----------------------------------------------------
     # pixel coordinates of all products are relative to the data section
@@ -716,6 +789,69 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
     if doppler:
         _run_doppler(R, air=air, nproc=nproc)
         log.lap('doppler', 'all')
+    if outdir is not None:
+        R.write(outdir)
+    if verbose:
+        print(R.summary())
+    return R
+
+
+def _reduce_detectors(parts, R, outdir=None, verbose=False, **kwargs):
+    """Reduce each detector of a mosaic on its own and gather the results.
+
+    Parameters
+    ----------
+    parts : dict
+        Detector id -> list of Frame (from :func:`prismatic.io.split_detectors`).
+    R : Reduction
+        The result to fill in; its log already has the ingest entries.
+    outdir : str, optional
+        If given, write the products there (:meth:`Reduction.write`: one
+        directory per detector).  Default None.
+    verbose : bool, optional
+        Print the summary at the end.  Default False.
+    **kwargs
+        The other arguments of :func:`reduce`, used for every detector.
+
+    Returns
+    -------
+    Reduction
+        `R`, with ``parts`` (detector id -> Reduction) and everything of all
+        detectors together in its other attributes.
+
+    Notes
+    -----
+    The detectors are reduced one after the other, so that only one
+    detector's images are in memory at a time.  Their frame types are found
+    on each detector separately; disagreements between the detectors about
+    one exposure are logged as warnings.
+    """
+    for det, frs in parts.items():
+        sub = reduce([f.path for f in frs], outdir=None, verbose=False, **kwargs)
+        R.parts[det] = sub
+        R.frames += sub.frames
+        R.types += sub.types
+        R.confidence += sub.confidence
+        R.spectra.update(sub.spectra)
+        R.calibrated.update(sub.calibrated)
+        R.stacks.update(sub.stacks)
+        R.stars.update(sub.stars)
+        for s in sub.setups:
+            s['detector'] = det
+            R.setups.append(s)
+        for e in sub.log.entries:
+            R.log.entries.append(dict(e, subject='chip{}/{}'.format(det, e['subject'])))
+    R.detector = {det: p.detector for det, p in R.parts.items()}
+    # one exposure should get one type on every detector
+    from ..io.assemble import _stem
+    bytype = {}
+    for f, t in zip(R.frames, R.types):
+        m = re.match(r'^(.*?)[_\-.]?(?:c|chip|ccd)?\d+$', _stem(f.name), re.IGNORECASE)
+        bytype.setdefault(m.group(1) if m else _stem(f.name), []).append(t)
+    for base, ts in bytype.items():
+        if len(set(ts)) > 1:
+            R.log.warn('classify', base, 'detectors disagree about the type',
+                       evidence={'types': ts})
     if outdir is not None:
         R.write(outdir)
     if verbose:

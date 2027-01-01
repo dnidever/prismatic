@@ -702,7 +702,7 @@ def _common_column(aps, idx):
     return np.array(out)
 
 
-def check_consistency(sols, aps, log=None, tag='', nmad=6.0, maxdisp=0.05):
+def check_consistency(sols, aps, log=None, tag='', nmad=6.0, maxdisp=0.05, maxfrac=0.3):
     """Flag solutions far from the common trend of a multi-aperture setup.
 
     Works for fibers or slitlets that share one wavelength range and for the
@@ -726,6 +726,15 @@ def check_consistency(sols, aps, log=None, tag='', nmad=6.0, maxdisp=0.05):
 
     Needs at least 5 reliable solutions; otherwise nothing is flagged.
 
+    A check that would flag more than `maxfrac` of the reliable solutions is
+    not applied (and the log says so): the setup does not follow that trend.
+    This is the case of a slit mask, where the position of each slit in the
+    mask sets its wavelength range, so the central wavelength at a common
+    column (and with it the relative dispersion) jumps from slit to slit
+    (IMACS, 2027-01-01: on one chip the check rejected 12 of 30 solutions
+    with false-alarm probabilities of 1e-7 to 1e-60).  Each solution then
+    rests on its own false-alarm probability.
+
     Parameters
     ----------
     sols : dict
@@ -743,6 +752,9 @@ def check_consistency(sols, aps, log=None, tag='', nmad=6.0, maxdisp=0.05):
     maxdisp : float, optional
         Largest relative difference of the relative dispersion from its
         trend.  Default 0.05.
+    maxfrac : float, optional
+        Largest fraction of the reliable solutions one check may flag; a
+        check that would flag more is skipped.  Default 0.3.
 
     Returns
     -------
@@ -765,13 +777,19 @@ def check_consistency(sols, aps, log=None, tag='', nmad=6.0, maxdisp=0.05):
     # all dispersions must have one sign (and the central wavelength be > 0)
     sgn = np.sign(np.median(dc))
     bad = (dc*sgn <= 0) | (wc <= 0)
+    skipped = []                    # checks not applied (see maxfrac)
     ok = ~bad
     if ok.sum() >= 5:
         deg = min(2, int(ok.sum()) - 3)
         # 1. relative dispersion against its robust trend
         rd = np.where(ok, dc/np.where(wc > 0, wc, 1.0), 0.0)
         c, _ = _trimmed_trend(idx, rd, ok, deg)
-        bad |= np.abs(rd/np.polyval(c, idx) - 1) > maxdisp
+        off = ok & (np.abs(rd/np.polyval(c, idx) - 1) > maxdisp)
+        if off.sum() > maxfrac*ok.sum():
+            # most solutions off the trend: the setup has none (a slit mask)
+            skipped.append('dispersion ({:d} of {:d} off the trend)'.format(int(off.sum()), int(ok.sum())))
+        else:
+            bad |= off
         ok = ~bad
     if ok.sum() >= 5:
         deg = min(2, int(ok.sum()) - 3)
@@ -802,6 +820,7 @@ def check_consistency(sols, aps, log=None, tag='', nmad=6.0, maxdisp=0.05):
                 """Residuals of the central wavelength from the trend, in pixels."""
                 return (iw - np.polyval(coef, u))*wc**2/np.abs(dc)
 
+        ok0 = ok.copy()
         c, use = _trimmed_trend(u, iw, ok, mdeg)
         r = pix(c)
         sig = 1.4826*np.median(np.abs(r[use] - np.median(r[use])))
@@ -816,7 +835,17 @@ def check_consistency(sols, aps, log=None, tag='', nmad=6.0, maxdisp=0.05):
             if np.array_equal(new, ok):
                 break
             ok = new
-        bad = ~ok
+        off = ok0 & ~ok
+        if off.sum() > maxfrac*ok0.sum():
+            # most central wavelengths off the trend: a slit mask
+            skipped.append('central wavelength ({:d} of {:d} off the trend)'.format(
+                int(off.sum()), int(ok0.sum())))
+        else:
+            bad = ~ok
+    if log is not None and skipped:
+        log.add('wavecal', tag, 'consistency checks skipped',
+                note='the apertures follow no common trend (a slit mask?): '
+                     + '; '.join(skipped) + '; each solution rests on its false-alarm probability')
     flagged = [int(j) for j in idx[bad]]
     for j in flagged:
         sols[j].meta['reliable'] = False

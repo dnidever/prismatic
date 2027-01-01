@@ -93,3 +93,80 @@ def test_dim_flat_joins_the_flats_by_profile():
     types, conf, feats, axis = classify_frames(ims, exptimes=[10.0]*5, rn=5.0)
     assert types[:4] == ['flat']*4
     assert types[4] in ('standard', 'science')
+
+
+def _slit_set(seed=21, ny=200, nx=400):
+    """Flats, an arc with one bright wide box, a science frame and a direct image.
+
+    Five slits across the detector (dispersion along x).  The arc has narrow
+    lines in the slits plus one alignment box: a hole much brighter than the
+    slits whose lines are 40 pixels wide along the dispersion (as in an
+    IMACS slit mask).  The direct image is a field of round stars on a sky.
+
+    Parameters
+    ----------
+    seed : int, optional
+        Noise seed.  Default 21.
+    ny, nx : int, optional
+        Image size in pixels.  Defaults 200 and 400.
+
+    Returns
+    -------
+    list of ndarray
+        Two flats, the arc, the science frame and the image.
+    """
+    rng = np.random.default_rng(seed)
+    y = np.arange(ny)[:, None]
+    x = np.arange(nx)[None, :]
+    prof = sum(((y > 20 + 36*k) & (y < 46 + 36*k)).astype(float) for k in range(5))
+    flats = [prof*20000*np.ones((1, nx)) + rng.normal(0, 5, (ny, nx)) for _ in range(2)]
+    lines = sum(np.exp(-0.5*((x - c)/1.5)**2) for c in np.linspace(20, 380, 25))
+    arc = prof*3000*lines
+    box = ((y >= 96) & (y < 100)).astype(float)
+    wide = sum(((x > c - 20) & (x < c + 20)).astype(float) for c in (60, 200, 330))
+    arc = arc + box*60000*wide + rng.normal(0, 5, (ny, nx))
+    sky = sum(np.exp(-0.5*((x - c)/1.5)**2) for c in (50, 120, 250, 310))
+    sci = prof*(200 + 400*sky) + np.exp(-0.5*((y - 33)/2.0)**2)*1500 + rng.normal(0, 5, (ny, nx))
+    img = np.full((ny, nx), 300.0)
+    for _ in range(60):
+        yc, xc, a = rng.uniform(0, ny), rng.uniform(0, nx), rng.uniform(2000, 20000)
+        img += a*np.exp(-0.5*((y - yc)**2 + (x - xc)**2)/2.0**2)
+    img = img + rng.normal(0, 5, (ny, nx))
+    return flats + [arc, sci, img]
+
+
+def test_an_arc_with_a_bright_alignment_box_is_an_arc():
+    """One feature much brighter than the slits does not hide the arc lines."""
+    types, conf, feats, axis = classify_frames(_slit_set(), exptimes=[5.0, 5.0, 1.0, 1200.0, 10.0],
+                                               rn=5.0)
+    assert axis == 'x'
+    assert types[2] == 'arc'
+    assert feats[2]['lineness'] > 0.5
+
+
+def test_a_direct_image_is_typed_from_the_header():
+    """A frame taken without the disperser is 'image'; its pixels alone do not decide.
+
+    A field of stars and the dots of an echelle arc look alike to the
+    pixel features, so the header (DISPERSR = 'f/2-Imaging') makes the call.
+    """
+    ims = _slit_set()
+    ex = [5.0, 5.0, 1.0, 1200.0, 10.0]
+    types, conf, feats, axis = classify_frames(ims, exptimes=ex, rn=5.0)
+    assert types[:2] == ['flat', 'flat']
+    assert types[3] in ('science', 'standard')
+    assert types[4] != 'image'                 # no header: not called an image
+    assert feats[4]['along'] < 0.5 and feats[0]['along'] > 0.9
+    types, conf, feats, axis = classify_frames(ims, exptimes=ex, rn=5.0,
+                                               header_types=[None]*4 + ['image'])
+    assert types[4] == 'image' and conf[4] >= 0.9
+
+
+def test_imaging_mode_reads_the_disperser_card():
+    """Only disperser cards that all name an imaging mode make a direct image."""
+    from prismatic.io import imaging_mode
+    assert imaging_mode({'DISPERSR': 'f/2-Imaging'})
+    assert imaging_mode({'GRISM': 'Open'})
+    assert not imaging_mode({'DISPERSR': 'Gri-300-26.7'})
+    assert not imaging_mode({'GRISM': 'Open', 'GRATING': '600l/mm'})
+    assert not imaging_mode({'OBJECT': 'HR6998', 'EXPTYPE': 'Object'})

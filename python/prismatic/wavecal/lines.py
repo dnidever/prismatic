@@ -193,7 +193,7 @@ def _fit_result(x, jac):
     return OptimizeResult(x=x, jac=jac, success=True)
 
 
-def gauss_centroids(q, e, cands, fwhm, maxiter=200, maxchi2=25.0):
+def gauss_centroids(q, e, cands, fwhm, maxiter=200, maxchi2=25.0, refit='poor'):
     """Fit many lines of one spectrum at once, as :func:`gauss_centroid` does.
 
     Every candidate gets the same model, window, weights, starting values
@@ -201,8 +201,8 @@ def gauss_centroids(q, e, cands, fwhm, maxiter=200, maxchi2=25.0):
     vectorized Levenberg-Marquardt iteration (steps clipped to the
     bounds; a parameter on a bound that the gradient pushes outward is
     held fixed).  A fit that does not converge, or fits poorly (see
-    `maxchi2`), is redone by :func:`gauss_centroid` itself, so those cases
-    are unchanged.  The others, including fits that end on a bound, reach the same least-squares minimum, iterated a little further
+    `maxchi2`), is redone by :func:`gauss_centroid` itself, so those
+    cases are unchanged (see `refit` for a faster option).  The others, including fits that end on a bound, reach the same least-squares minimum, iterated a little further
     than :func:`scipy.optimize.least_squares` does by default: on a
     synthetic arc the centers agree to 2e-4 samples, far below their
     errors, and the batched chi-square is never higher.
@@ -225,6 +225,14 @@ def gauss_centroids(q, e, cands, fwhm, maxiter=200, maxchi2=25.0):
         minima, and the batched and single fits may settle in different
         ones; such lines are refit by :func:`gauss_centroid`, so they come
         out exactly as before.  Default 25.
+    refit : {'poor', 'suspect'}, optional
+        Which poor fits are refit alone: all of them (``'poor'``, the
+        default, exact), or only those that also end with a parameter on
+        a bound (a zero amplitude included) or a sigma above `fwhm`
+        (``'suspect'``: much faster on bright arcs whose lines are not
+        quite Gaussian, where nearly every line fits poorly; centers can
+        differ for a few lines, so it is for following lines, as in
+        :func:`prismatic.wavecal.measure_tilt`, not for wavelengths).
 
     Returns
     -------
@@ -337,7 +345,22 @@ def gauss_centroids(q, e, cands, fwhm, maxiter=200, maxchi2=25.0):
             out.append(None)
             continue
         dof = max(int(good[k].sum()) - 4, 1)
-        if not done[k] or not np.all(np.isfinite(P[k])) or C[k]/dof > maxchi2:
+        # with refit='suspect', a poor fit is refit alone only when it is
+        # suspect: a parameter on a bound (a zero amplitude leaves the
+        # center undefined) or a width far above the expected one.  Bright
+        # IMACS arc lines that are not quite Gaussian fit poorly (65 of 94
+        # lines of one strip) and mostly reach the same minimum (1557 lines:
+        # 99th percentile 2e-4 samples), but on simulated slit arcs some
+        # non-suspect poor fits did not, and a wavelength solution changed:
+        # so only the tilt measurement, which just follows lines, uses it.
+        Pk = P[k]
+        poor = C[k]/dof > maxchi2
+        if poor and refit == 'suspect':
+            with np.errstate(invalid='ignore'):
+                poor = bool(np.any(Pk <= lo[k] + 1e-9*np.maximum(np.abs(lo[k]), 1.0)) or
+                            np.any(Pk >= hi[k] - 1e-9*np.maximum(np.abs(hi[k]), 1.0)) or
+                            Pk[2] > fwhm)
+        if not done[k] or not np.all(np.isfinite(Pk)) or poor:
             out.append(gauss_centroid(q, e, int(cands[k]), fwhm))
             continue
         _, J = model_jac(P, np.array([k]))
@@ -346,7 +369,7 @@ def gauss_centroids(q, e, cands, fwhm, maxiter=200, maxchi2=25.0):
 
 
 def find_lines(flux, err=None, x=None, nsigma=5.0, fwhm=None, maxlines=None,
-               blend=1.0):
+               blend=1.0, refit='poor'):
     """Find and centroid emission lines.
 
     Candidates are local maxima more than `nsigma` above the continuum.  Each
@@ -372,6 +395,9 @@ def find_lines(flux, err=None, x=None, nsigma=5.0, fwhm=None, maxlines=None,
     blend : float, optional
         Lines closer than ``blend*FWHM`` to another line with more than 0.2 of
         their flux are flagged as blends.  Default is 1.0.
+    refit : {'poor', 'suspect'}, optional
+        Passed to :func:`gauss_centroids`: which poorly fitting lines are
+        refit one by one.  Default ``'poor'`` (all of them; exact).
 
     Returns
     -------
@@ -413,7 +439,7 @@ def find_lines(flux, err=None, x=None, nsigma=5.0, fwhm=None, maxlines=None,
         fwhm = float(np.median(ws)) if ws else 3.0
         fwhm = max(fwhm, 1.0)
     rows = []
-    for c, res in zip(cand, gauss_centroids(q, e, cand, fwhm)):
+    for c, res in zip(cand, gauss_centroids(q, e, cand, fwhm, refit=refit)):
         if res is None:
             continue
         amp, cen, sg, bg = res.x

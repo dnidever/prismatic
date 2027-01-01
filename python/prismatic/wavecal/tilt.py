@@ -3,8 +3,12 @@
 Arc lines in a long slit or slitlet are seldom exactly perpendicular to the
 trace. Their tilt theta(s) is measured like this:
 
-1. Cut the aperture into strips along u and boxcar-extract each one with
-   exact pixel areas, giving spectra in s.
+1. Cut the aperture into strips along u and sum each one, giving spectra
+   in s.  By default the slit is resampled once on an (s, u) grid (bilinear
+   interpolation, one sample per pixel) and the strips are sums over that
+   grid: much faster than a boxcar extraction of each strip with exact
+   pixel areas (``method='extract'``), which on a 4096-pixel IMACS slit
+   took seconds per strip.
 2. Find the lines in the central strip, then follow each one outwards strip
    by strip, predicting its position from the slope found so far.
 3. For each line, fit s_line(u) = s0 + m u, so m = ds/du.
@@ -16,7 +20,10 @@ d0 = cos(theta0) n + sin(theta0) t. An iso-wavelength line then points along
 m t + d0, so the new angle is theta = atan2(sin(theta0) + m, cos(theta0)).
 """
 
+from types import SimpleNamespace
+
 import numpy as np
+from scipy.ndimage import map_coordinates
 
 from ..aperture import SmoothFunction
 from .lines import find_lines
@@ -24,8 +31,57 @@ from .lines import find_lines
 __all__ = ['measure_tilt']
 
 
+def _rectified_strips(im, ivar, aperture, edges, ds=1.0):
+    """Spectra of strips of a slit from one resampling of the image.
+
+    The image is sampled (bilinear interpolation) on a grid of s (step
+    `ds`) and u (about one sample per pixel within each strip); the flux of
+    a strip per unit s is the sum of its samples times their spacing in u.
+
+    Parameters
+    ----------
+    im : 2D ndarray
+        The image (pixel centers at integer coordinates).
+    ivar : 2D ndarray
+        Inverse variances; 0 marks a bad pixel.
+    aperture : Aperture
+        The slit.
+    edges : ndarray
+        Strip edges in u (pixels), increasing; strip k is
+        [edges[k], edges[k+1]].
+    ds : float, optional
+        Sampling step in s (pixels).  Default 1.0.
+
+    Returns
+    -------
+    list of SimpleNamespace
+        One per strip, with ``s``, ``flux`` and ``err`` arrays (flux per
+        unit s; NaN where a sample is off the image or on a bad pixel).
+    """
+    s = np.arange(0.5*ds, aperture.length, ds)
+    with np.errstate(divide='ignore'):
+        var = np.where(ivar > 0, 1.0/np.where(ivar > 0, ivar, 1.0), np.inf)
+    out = []
+    for k in range(len(edges) - 1):
+        w = edges[k+1] - edges[k]
+        nu = max(int(round(w)), 1)
+        du = w/nu
+        u = edges[k] + du*(np.arange(nu) + 0.5)
+        ss, uu = np.meshgrid(s, u, indexing='ij')
+        x, y = aperture.to_pixel(ss, uu)
+        coords = [y.ravel(), x.ravel()]
+        f = map_coordinates(im, coords, order=1, mode='constant', cval=np.nan).reshape(ss.shape)
+        v = map_coordinates(var, coords, order=1, mode='constant', cval=np.inf).reshape(ss.shape)
+        bad = ~np.isfinite(f) | ~np.isfinite(v)
+        flux = np.where(bad.any(axis=1), np.nan, np.sum(np.where(bad, 0.0, f), axis=1)*du)
+        err = np.where(bad.any(axis=1), np.nan, np.sqrt(np.sum(np.where(bad, 0.0, v), axis=1))*du)
+        out.append(SimpleNamespace(s=s, flux=flux, err=err))
+    return out
+
+
 def measure_tilt(image, aperture, err=None, ivar=None, strip=3.0, nsigma=10.0,
-                 deg=2, maxlines=60, edge=1.0, search=2.0, min_strips=3, clip=3.0):
+                 deg=2, maxlines=60, edge=1.0, search=2.0, min_strips=3, clip=3.0,
+                 method='rectify', maxstrips=10):
     """Measure the line tilt of a slit aperture from an arc image.
 
     Parameters
@@ -58,6 +114,15 @@ def measure_tilt(image, aperture, err=None, ivar=None, strip=3.0, nsigma=10.0,
     clip : float, optional
         Outlier rejection threshold, in robust sigma, for both the per-line
         fits and the fit of m(s).  Default is 3.0.
+    maxstrips : int, optional
+        Most strips used.  A wider aperture (an IMACS alignment box is ~40
+        pixels wide, with lines as wide) gets wider strips: a straight
+        line across the slit needs no more, and the time grows with the
+        number of strips.  Default 10.
+    method : {'rectify', 'extract'}, optional
+        How the strip spectra are made: from one bilinear resampling of
+        the slit (fast; the default), or by a boxcar extraction of each
+        strip with exact pixel areas.
 
     Returns
     -------
@@ -94,37 +159,51 @@ def measure_tilt(image, aperture, err=None, ivar=None, strip=3.0, nsigma=10.0,
     umax = float(np.min(np.broadcast_to(hi, smid.shape))) - edge
     if umax - umin < 2*strip:
         raise ValueError('aperture too narrow to measure a tilt')
+    strip = max(strip, (umax - umin)/maxstrips)
     nstrip = int(np.floor((umax - umin)/strip))
     edges = umin + (umax - umin - nstrip*strip)/2 + strip*np.arange(nstrip+1)
     uc = 0.5*(edges[:-1] + edges[1:])
 
-    spectra = []
-    for k in range(nstrip):
-        ex = extract(im, [aperture], ivar=ivar, method='boxcar', ds=1.0,
-                     window=(edges[k], edges[k+1]))
-        sp = ex.spectra[0]
-        spectra.append(sp)
+    if method == 'rectify':
+        spectra = _rectified_strips(im, ivar, aperture, edges)
+    else:
+        spectra = []
+        for k in range(nstrip):
+            ex = extract(im, [aperture], ivar=ivar, method='boxcar', ds=1.0,
+                         window=(edges[k], edges[k+1]))
+            spectra.append(ex.spectra[0])
 
     # central strip: the brightest lines
     kc = int(np.argmin(np.abs(uc)))
     sp = spectra[kc]
     ok = np.isfinite(sp.flux)
+    # (refit='suspect': the lines are only followed across the slit, so the
+    # exact refit of every bright, not quite Gaussian line is not needed)
     lines0 = find_lines(np.where(ok, sp.flux, 0.0), err=np.where(ok, sp.err, np.inf),
-                        x=sp.s, nsigma=nsigma, maxlines=maxlines)
+                        x=sp.s, nsigma=nsigma, maxlines=maxlines, refit='suspect')
     lines0 = lines0[~lines0['blend']] if 'blend' in lines0.colnames else lines0
     if len(lines0) < max(deg+2, 3):
         raise ValueError('too few arc lines found in the central strip')
     fwhm = float(lines0.meta.get('fwhm', 2.5))
 
-    # per-strip line lists
+    # per-strip line lists, searched only near the central lines (a line
+    # moves by at most ~0.3 pixel per pixel across the slit): the rest of a
+    # strip holds only noise peaks, whose fits took most of the time
+    s0s = np.asarray(lines0['x'], float)
     found = []
     for k, sp in enumerate(spectra):
         ok = np.isfinite(sp.flux)
         if k == kc:
             t = lines0
         else:
-            t = find_lines(np.where(ok, sp.flux, 0.0), err=np.where(ok, sp.err, np.inf),
-                           x=sp.s, nsigma=max(3.0, nsigma/np.sqrt(nstrip)), fwhm=fwhm)
+            reach = search + 0.3*abs(uc[k] - uc[kc]) + 2*fwhm
+            near = np.zeros(sp.s.size, bool)
+            lo_, hi_ = np.searchsorted(sp.s, s0s - reach), np.searchsorted(sp.s, s0s + reach)
+            for a, b in zip(lo_, hi_):
+                near[a:b] = True
+            t = find_lines(np.where(ok, sp.flux, 0.0), err=np.where(ok & near, sp.err, np.inf),
+                           x=sp.s, nsigma=max(3.0, nsigma/np.sqrt(nstrip)), fwhm=fwhm,
+                           refit='suspect')
         found.append((np.asarray(t['x'], float), np.asarray(t['x_err'], float)))
 
     order = np.argsort(np.abs(uc - uc[kc]), kind='stable')

@@ -6,6 +6,16 @@ The automatic pipeline
 1. **Ingest.** Every 2D image in the directory is read. Exposure time, a frame-type
    word, the date and the object name are taken from common header keys when
    present. They are kept as *hints*.
+   A mosaic camera whose frames carry a chip number (``CHIP``, ``CCDNUM``,
+   ``DETECTOR``, ... with ``NCHIPS`` or ``NCCDS`` above 1; Magellan IMACS has
+   eight CCDs, each written to its own file) is split by chip, and each chip
+   is reduced as a detector of its own: its own overscan, bias, classification,
+   setups and wavelengths. The products of chip ``c`` go to ``outdir/chip<c>/``,
+   with one ``summary.json``, ``decisions.json``, ``frames.ecsv`` and
+   ``stars.fits`` for the whole mosaic; log subjects are prefixed
+   ``chip<c>/``, and the chips' calls for one exposure are compared. A
+   spectrum that crosses from one chip into another is for now two spectra.
+   Amplifiers of one CCD (M2FS's ``OPAMP``) are assembled, not split.
 2. **Overscan.** The overscan is found from the pixels, not from header sections
    (see :doc:`detector`).
 3. **Classification.** Frames are typed from image features, judged as a set
@@ -26,7 +36,9 @@ The automatic pipeline
    through a diffuser, MIKE's "milky" flats, which blur the orders into each
    other) are left out, with a log entry.
 7. **Tilts.** For slits, the tilt of the lines of constant wavelength is measured
-   in the combined arc.
+   in the combined arc. The slit is resampled once on a grid of trace
+   coordinates (s, u) and cut into strips along u, whose lines are followed
+   across the slit (see :func:`prismatic.wavecal.measure_tilt`).
 8. **Wavelengths.** Arcs are combined per lamp. Two arcs are the same lamp if
    their spectra correlate, or if most of the brightest lines of one are at
    lines of the other (more than chance gives), which keeps exposures of very
@@ -49,7 +61,13 @@ The automatic pipeline
    the right order numbers (31 to 11) and 10 reliable orders, each within
    0.5 Å of FIREHOSE's own solution. Coverage is limited by the line list.
    A slit mask with unrelated slits gets nothing from this step and is left
-   as it was.
+   as it was. In a slit mask the consistency test cannot use trends with the
+   aperture number either: each slit's position in the mask sets its
+   wavelength range. A trend test that would reject more than 30% of the
+   reliable solutions is therefore skipped (the log says so), and each
+   solution rests on its own false-alarm probability. On one IMACS chip the
+   trend tests had rejected 12 of 30 solutions whose false-alarm
+   probabilities were between 1e-7 and 1e-60.
 9. **Flat field.** Fiber throughputs come from the flat.
 10. **Extraction.** Fiber frames use the joint extraction, followed by the sky
     subtraction. In slits, an object is found and extracted optimally with the sky
@@ -111,8 +129,17 @@ subtracted, are:
     bumps of the lowest level beside each over its peak): near 0 for separated
     apertures, 0.5 to 1 for a flat through a diffuser.
 
+``along``, ``across``, ``band_agreement`` (evidence only)
+    The correlation of the small-scale structure of the frame with itself
+    shifted by 8 pixels along and across the dispersion, and the agreement of
+    the narrow features of neighboring bands. Spectra are smooth along the
+    dispersion (about 0.99); direct images and arcs are not.
+
 Rules turn these into bias, dark, flat, arc, science or standard, each with a
-confidence. Frames are then judged together:
+confidence. The lit rows used for the lineness are those above 30% of the
+95th percentile of the cross profile, not of its peak: the wide alignment
+boxes of an IMACS mask are far brighter than the slits, and with the peak as
+the reference only they were used (an arc then looked like a flat). Frames are then judged together:
 
 * the dispersion axis comes from a vote of frames that are smooth along one axis;
 * biases and darks are separated by exposure time, or by the largest gap in
@@ -126,6 +153,10 @@ confidence. Frames are then judged together:
   times longer (and over 10 s), are science frames dominated by sky lines.
   Short exposures are arcs of another setup (MIKE's red arm, whose sharp,
   undersampled ThAr lines count as cosmic rays);
+* a frame typed science whose lines are those of an arc (correlation above
+  0.9), exposed no longer than twice the longest arc, is an arc with a
+  continuum under it (FIRE's "ThAr twilight spectrum"); sky lines need long
+  exposures and are not a lamp's lines;
 * flats must look like each other. When the flats of a set are flat-topped
   (slit data), a flat must be flat-topped too, or fill the gaps between the
   apertures (a diffuser flat): a bright star in a long echelle slit lights the
@@ -134,6 +165,17 @@ confidence. Frames are then judged together:
 Header types are compared last. When the pixels are clear, a disagreement is
 logged as a warning and the pixels win. When they are not (a confidence of 60%
 or less), the header wins.
+
+One type comes from the header alone: ``image``, a direct image taken with the
+disperser out of the beam (a disperser card such as ``DISPERSR``, ``GRISM`` or
+``GRATING`` that names an imaging mode: IMACS writes ``f/2-Imaging``; see
+:func:`prismatic.io.imaging_mode`). Such frames are listed but not reduced.
+The pixels cannot make this call: a field of stars, the holes of a slit mask
+and the dots of an echelle arc all have structure only on small scales, and
+neighboring echelle orders do not agree either. A pixel rule for direct images
+turned every MIKE and FIRE arc into one, and a test of whether the light falls
+inside the flats' footprint failed too (mask images do; the red MIKE arc
+lines partly do not).
 
 The decision log
 ----------------
@@ -186,6 +228,10 @@ computation (``tests/test_fastpaths.py`` checks each against it):
   Levenberg-Marquardt iteration (with an active set for the bounds). A fit
   that does not converge, or fits poorly (reduced chi-square above 25,
   where a blend can have several minima), is redone on its own as before.
+  The tilt measurement, which only follows lines across the slit, refits a
+  poor fit only when it is also suspect (a parameter on a bound, or a width
+  far above the expected one): on IMACS arcs nearly every bright line fits
+  that poorly, and refitting each one made the tilts ten times slower.
 * The boxcar windows of the arc extraction are built once per setup and
   reused for every lamp; the trace refinement fits use an analytic
   Jacobian.
