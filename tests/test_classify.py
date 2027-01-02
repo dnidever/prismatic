@@ -170,3 +170,40 @@ def test_imaging_mode_reads_the_disperser_card():
     assert not imaging_mode({'DISPERSR': 'Gri-300-26.7'})
     assert not imaging_mode({'GRISM': 'Open', 'GRATING': '600l/mm'})
     assert not imaging_mode({'OBJECT': 'HR6998', 'EXPTYPE': 'Object'})
+
+
+def _long_slit_night(seed=5, ny=120, nx=600):
+    """A long slit filling the detector, dispersion along x.
+
+    Returns a projector flat, a twilight flat (with absorption lines), a
+    HeAr-like arc (lines crossing the whole slit), a bias and a star.
+    Everything is smoothest along the slit (y), which once made the
+    dispersion-axis vote pick y.
+    """
+    rng = np.random.default_rng(seed)
+    x = np.arange(nx)
+    y = np.arange(ny)[:, None]
+    sed = 3000*(0.6 + 0.4*np.sin(np.pi*x/nx))
+    flat = np.tile(sed, (ny, 1))
+    tw = flat*(1 - sum(0.3*np.exp(-0.5*((x - c)/2.0)**2) for c in rng.uniform(20, nx-20, 25)))
+    arc = np.zeros((ny, nx))
+    for c, a in zip(rng.uniform(10, nx-10, 40), 10**rng.uniform(2, 4.3, 40)):
+        arc += a*np.exp(-0.5*((x - c)/1.3)**2)
+    star = 20 + 4000*np.exp(-0.5*((y - ny/2)/2.0)**2)*np.ones(nx)*(0.6 + 0.4*np.sin(np.pi*x/nx))
+    ims = [flat, tw, arc, np.zeros((ny, nx)), star]
+    return [im + rng.normal(0, 5, im.shape) + rng.normal(0, np.sqrt(np.maximum(im, 0))) for im in ims]
+
+
+def test_long_slit_arcs_set_the_dispersion_axis():
+    """Long-slit arcs (header says arc) vote for their lined axis: x here."""
+    ims = _long_slit_night()
+    ht = ['flat', 'flat', 'arc', 'bias', 'science']
+    types, conf, feats, axis = classify_frames(ims, exptimes=[5.0, 10.0, 30.0, 0.0, 300.0],
+                                               header_types=ht, rn=5.0)
+    assert axis == 'x'
+    assert types[2] == 'arc' and types[4] in ('science', 'standard')
+    # the same frames turned by 90 degrees give y
+    types, conf, feats, axis = classify_frames([im.T for im in ims],
+                                               exptimes=[5.0, 10.0, 30.0, 0.0, 300.0],
+                                               header_types=ht, rn=5.0)
+    assert axis == 'y'

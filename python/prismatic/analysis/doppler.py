@@ -30,6 +30,7 @@ Examples
 """
 
 import re
+import functools
 import numpy as np
 
 __all__ = ['fit_stars', 'barycentric_correction', 'doppler_available']
@@ -150,6 +151,59 @@ def _sexagesimal(value, hours=False):
     return sign*d*(15.0 if hours else 1.0)
 
 
+def site_from_name(header):
+    """Observatory coordinates from the name of the observatory in a header.
+
+    Uses astropy's site registry (:meth:`astropy.coordinates.EarthLocation.of_site`,
+    which knows the major observatories and their common names, e.g. 'CTIO',
+    'Cerro Tololo', 'LCO', 'APO', 'KPNO').  The registry is downloaded once
+    and cached by astropy; without it (offline, first use) nothing is found.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header or dict
+        A frame header; ``OBSERVAT``, ``OBSERVATORY``, ``SITENAME`` and
+        ``TELESCOP`` are tried in turn.
+
+    Returns
+    -------
+    tuple or None
+        ``(latitude deg, east longitude deg, altitude m)``, or None if no
+        name is recognized.
+    """
+    for key in ('OBSERVAT', 'OBSERVATORY', 'SITENAME', 'TELESCOP'):
+        v = header.get(key) if hasattr(header, 'get') else None
+        if v in (None, ''):
+            continue
+        site = _site_lookup(str(v).strip())
+        if site is not None:
+            return site
+    return None
+
+
+@functools.lru_cache(maxsize=64)
+def _site_lookup(name):
+    """Look one observatory name up in astropy's site registry (cached).
+
+    Parameters
+    ----------
+    name : str
+        Observatory name as written in the header.
+
+    Returns
+    -------
+    tuple or None
+        ``(latitude deg, east longitude deg, altitude m)``, or None if the
+        name is unknown or the registry cannot be read.
+    """
+    from astropy.coordinates import EarthLocation
+    try:
+        loc = EarthLocation.of_site(name)
+    except Exception:       # unknown name, or no registry (offline)
+        return None
+    return (float(loc.lat.deg), float(loc.lon.deg), float(loc.height.to('m').value))
+
+
 def barycentric_correction(header):
     """Barycentric velocity correction from a frame header.
 
@@ -160,8 +214,9 @@ def barycentric_correction(header):
     or ``MJD``, or ``DATE-OBS``/``UT-DATE`` (plus, if the date has no
     time, ``UT-START``, ``UT-TIME``, ``UT`` or ``TIME-OBS``, as
     ``hh:mm:ss`` or in seconds of the day as Magellan's ``UT-TIME``), moved
-    to mid-exposure with ``EXPTIME``.  No site lookup over
-    the internet is made.
+    to mid-exposure with ``EXPTIME``.  Without site coordinates, a named
+    observatory (``OBSERVAT`` etc.) is looked up in astropy's site registry
+    (:func:`site_from_name`).
 
     Parameters
     ----------
@@ -181,7 +236,10 @@ def barycentric_correction(header):
     lon = _hdr_float(header, ('SITELONG', 'LONGITUD', 'OBSGEO-L', 'LONG-OBS'))
     alt = _hdr_float(header, ('SITEALT', 'ALTITUDE', 'OBSGEO-H', 'ALT-OBS')) or 0.0
     if lat is None or lon is None:
-        return None
+        site = site_from_name(header)
+        if site is None:
+            return None
+        lat, lon, alt = site
     ra = _hdr_float(header, ('RA-D', 'RA_DEG', 'RADEG'))
     dec = _hdr_float(header, ('DEC-D', 'DEC_DEG', 'DECDEG'))
     if ra is None and 'RA' in header:

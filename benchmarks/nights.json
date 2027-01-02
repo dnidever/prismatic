@@ -3,87 +3,279 @@
  "m2fs_feb14": {
   "_note": "Magellan M2FS LoRes (config 9), 108 fibers, NeHgArXe + ThAr; wavelengths ~3780-5930 A",
   "raw": "m2fs_feb14/raw",
-  "linelists": ["m2fs_feb14/thar_list", "m2fs_feb14/nehgarxe_nist.txt"],
+  "linelists": [
+   "m2fs_feb14/thar_list",
+   "m2fs_feb14/nehgarxe_nist.txt"
+  ],
   "doppler": true,
-  "types": {"r114[2-9]": "science", "r115[01]": "arc", "r1152": "flat"},
+  "types": {
+   "r114[2-9]": "science",
+   "r115[01]": "arc",
+   "r1152": "flat"
+  },
   "max_setups": 1,
-  "main": {"kind": "fiber", "napertures": [106, 110], "nreliable_min": 95,
-           "wave_within": [3700, 6000], "min_frames": {"science": 8, "arc": 2}},
-  "min_stars": {"stack_.*": 60},
+  "main": {
+   "kind": "fiber",
+   "napertures": [
+    106,
+    110
+   ],
+   "nreliable_min": 95,
+   "wave_within": [
+    3700,
+    6000
+   ],
+   "min_frames": {
+    "science": 8,
+    "arc": 2
+   }
+  },
+  "min_stars": {
+   "stack_.*": 60
+  },
   "max_minutes": 45
  },
  "mike_sub": {
   "_note": "Magellan MIKE echelle (blue + red arms), ut120924 (sep12b), 4x3 binning, 1.0 arcsec slit: biases, trace (quartz) and milky (diffuser) flats, ThAr (most labeled EXPTYPE=Object), RV standards HD176047 and HD219509, one halo giant (62S296_3.113); M2FS ThAr list",
   "raw": "mike_sep12/sub/raw",
-  "linelists": ["m2fs_feb14/thar_list"],
+  "linelists": [
+   "m2fs_feb14/thar_list"
+  ],
   "doppler": true,
-  "types": {"[br]00(0[1-7]|09|1[0-4])": "flat", "[br]00(1[5-9]|2[0-4])": "bias",
-            "[br]00(08|29|42|47|51)": "arc",
-            "[br]00(3[0-5]|39|4[013-6]|4[89]|50)": ["science", "standard"]},
+  "types": {
+   "[br]00(0[1-7]|09|1[0-4])": "flat",
+   "[br]00(1[5-9]|2[0-4])": "bias",
+   "[br]00(08|29|42|47|51)": "arc",
+   "[br]00(3[0-5]|39|4[013-6]|4[89]|50)": [
+    "science",
+    "standard"
+   ]
+  },
   "max_setups": 2,
-  "main": {"kind": "slit", "napertures": [25, 45], "nreliable_min": 20,
-           "wave_within": [3300, 9500], "min_frames": {"arc": 5, "science+standard": 16}},
+  "main": {
+   "kind": "slit",
+   "napertures": [
+    25,
+    45
+   ],
+   "nreliable_min": 20,
+   "wave_within": [
+    3300,
+    9500
+   ],
+   "min_frames": {
+    "arc": 5,
+    "science+standard": 16
+   }
+  },
   "max_minutes": 45
  },
  "mike_sub12a": {
   "_note": "Magellan MIKE ut120913 (sep12a), both arms, 2x2 binning, 0.7 arcsec slit: 6 of 70 milky flats, quartz flats (some typed Object), ThAr, a 600 s science exposure typed Comp (blg-1279), Comp frames with the lamp off (b0074/0081/0171, not checked), giants, HR448, EG21; corrupted OBJECT cards; M2FS ThAr list",
   "raw": "mike_sep12/sub12a/raw",
-  "linelists": ["m2fs_feb14/thar_list"],
+  "linelists": [
+   "m2fs_feb14/thar_list"
+  ],
   "doppler": true,
-  "types": {"[br]000[4-9]|[br]00(80|86|91)|[br]018[4-8]": "flat",
-            "[br]0(189|19[0-9]|200)": "bias",
-            "[br]00(75|82|87|92)|[br]017[26]": "arc",
-            "[br]007[6-9]|[br]008[3-5]|[br]00(8[89]|90)|[br]01(6[89]|70)|[br]017[3-5]": ["science", "standard"]},
+  "types": {
+   "[br]000[4-9]|[br]00(80|86|91)|[br]018[4-8]": "flat",
+   "[br]0(189|19[0-9]|200)": "bias",
+   "[br]00(75|82|87|92)|[br]017[26]": "arc",
+   "[br]007[6-9]|[br]008[3-5]|[br]00(8[89]|90)|[br]01(6[89]|70)|[br]017[3-5]": [
+    "science",
+    "standard"
+   ]
+  },
   "max_setups": 2,
-  "main": {"kind": "slit", "napertures": [25, 45], "nreliable_min": 20,
-           "wave_within": [3300, 9500], "min_frames": {"arc": 6, "science+standard": 16}},
+  "main": {
+   "kind": "slit",
+   "napertures": [
+    25,
+    45
+   ],
+   "nreliable_min": 20,
+   "wave_within": [
+    3300,
+    9500
+   ],
+   "min_frames": {
+    "arc": 6,
+    "science+standard": 16
+   }
+  },
   "max_minutes": 60
  },
  "fire_sub": {
   "_note": "Magellan FIRE echelle, ut131223 afternoon calibrations + 4 RV-standard frames (HD219509 0114/0115, HD24331 0117/0118); NIST ThAr",
   "raw": "fire_ut131223/sub/raw",
-  "linelists": ["fire_ut131223/thar_nir_nist.txt"],
-  "types": {"fire_00(8[89]|9[0-9])|fire_0100": "flat", "fire_010[1-4]": "arc",
-            "fire_010[5-9]": "dark", "fire_011[4578]": ["science", "standard"]},
+  "linelists": [
+   "fire_ut131223/thar_nir_nist.txt"
+  ],
+  "types": {
+   "fire_00(8[89]|9[0-9])|fire_0100": "flat",
+   "fire_010[1-4]": "arc",
+   "fire_010[5-9]": "dark",
+   "fire_011[4578]": [
+    "science",
+    "standard"
+   ]
+  },
   "max_setups": 1,
-  "main": {"kind": "slit", "napertures": [17, 23], "nreliable_min": 12,
-           "wave_within": [8000, 25500], "min_frames": {"arc": 4, "science+standard": 4}},
+  "main": {
+   "kind": "slit",
+   "napertures": [
+    17,
+    23
+   ],
+   "nreliable_min": 12,
+   "wave_within": [
+    8000,
+    25500
+   ],
+   "min_frames": {
+    "arc": 4,
+    "science+standard": 4
+   }
+  },
   "max_minutes": 30
  },
  "fire_sub_firehose": {
   "_note": "Magellan FIRE echelle, as fire_sub but with the FIREHOSE ThAr list (vacuum; the lines FIREHOSE identified in its ThAr_guess_v6 orders plus eso_thar_FIRE.lst, 177 lines; built on Tempest, not shipped). Checks the echelle order chain.",
   "raw": "fire_ut131223/sub/raw",
-  "linelists": ["fire_ut131223/fire_thar_firehose.txt"],
-  "types": {"fire_00(8[89]|9[0-9])|fire_0100": "flat", "fire_010[1-4]": "arc",
-            "fire_010[5-9]": "dark", "fire_011[4578]": ["science", "standard"]},
+  "linelists": [
+   "fire_ut131223/fire_thar_firehose.txt"
+  ],
+  "types": {
+   "fire_00(8[89]|9[0-9])|fire_0100": "flat",
+   "fire_010[1-4]": "arc",
+   "fire_010[5-9]": "dark",
+   "fire_011[4578]": [
+    "science",
+    "standard"
+   ]
+  },
   "max_setups": 1,
-  "main": {"kind": "slit", "napertures": [17, 23], "nreliable_min": 8,
-           "wave_within": [8000, 25500], "min_frames": {"arc": 4, "science+standard": 4}},
+  "main": {
+   "kind": "slit",
+   "napertures": [
+    17,
+    23
+   ],
+   "nreliable_min": 8,
+   "wave_within": [
+    8000,
+    25500
+   ],
+   "min_frames": {
+    "arc": 4,
+    "science+standard": 4
+   }
+  },
   "max_minutes": 30
  },
  "fire_ut131223": {
   "_note": "The whole FIRE night: 100 frames, about 49 MC-halo giants, telluric A stars, twilights, 3 RV standards. 13 frames once counted as science are 10.6 s ThAr arcs (header Arc) between the science exposures, typed arc since 2027-01-01: science+standard >= 40",
   "raw": "fire_ut131223/raw",
-  "linelists": ["fire_ut131223/thar_nir_nist.txt"],
-  "types": {"fire_00(8[89]|9[0-9])|fire_0100": "flat", "fire_010[1-4]|fire_0113": "arc",
-            "fire_010[5-9]": "dark", "fire_011[4578]|fire_0186": ["science", "standard"]},
+  "linelists": [
+   "fire_ut131223/thar_nir_nist.txt"
+  ],
+  "types": {
+   "fire_00(8[89]|9[0-9])|fire_0100": "flat",
+   "fire_010[1-4]|fire_0113": "arc",
+   "fire_010[5-9]": "dark",
+   "fire_011[4578]|fire_0186": [
+    "science",
+    "standard"
+   ]
+  },
   "max_setups": 2,
-  "main": {"kind": "slit", "napertures": [17, 23], "nreliable_min": 12,
-           "wave_within": [8000, 25500], "min_frames": {"arc": 10, "science+standard": 40}},
+  "main": {
+   "kind": "slit",
+   "napertures": [
+    17,
+    23
+   ],
+   "nreliable_min": 12,
+   "wave_within": [
+    8000,
+    25500
+   ],
+   "min_frames": {
+    "arc": 10,
+    "science+standard": 40
+   }
+  },
   "max_minutes": 60
  },
  "imacs_sub350": {
   "_note": "Magellan IMACS f/2, Gri-300-26.7, mask 350-2_2619 (ut120825A/B), 8 separate chips reduced one by one; HeNeAr arcs typed Flat; direct and mask-alignment images (ift1052-1054, DISPERSR f/2-Imaging, type image); NIST Ne/Ar + He I list",
   "raw": "imacs_aug12/sub350/raw",
-  "linelists": ["imacs_aug12/henear_list.txt"],
+  "linelists": [
+   "imacs_aug12/henear_list.txt"
+  ],
   "doppler": false,
-  "types": {"ift10(1[0-4]|58)c\\d": "flat", "ift10(1[56]|59)c\\d": "arc",
-            "ift10(2[4-9]|3[0-3])c\\d": "bias", "ift105[5-7]c\\d": ["science", "standard"],
-            "ift105[2-4]c\\d": "image"},
+  "types": {
+   "ift10(1[0-4]|58)c\\d": "flat",
+   "ift10(1[56]|59)c\\d": "arc",
+   "ift10(2[4-9]|3[0-3])c\\d": "bias",
+   "ift105[5-7]c\\d": [
+    "science",
+    "standard"
+   ],
+   "ift105[2-4]c\\d": "image"
+  },
   "max_setups": 8,
-  "main": {"kind": "slit", "napertures": [5, 80], "nreliable_min": 3,
-           "wave_within": [5500, 10000], "min_frames": {"science+standard": 3}},
+  "main": {
+   "kind": "slit",
+   "napertures": [
+    5,
+    80
+   ],
+   "nreliable_min": 3,
+   "wave_within": [
+    5500,
+    10000
+   ],
+   "min_frames": {
+    "science+standard": 3
+   }
+  },
   "min_stitched": 30,
   "max_minutes": 90
+ },
+ "smarts_dec06": {
+  "_note": "CTIO 1.5m (SMARTS) Cassegrain long slit, 2006 Dec 3, grating 26/Ia (~3500-5400 A, 1.5 A/px, 1196x280): 25 biases, 25 projector flats, 10 twilight flats, 31 HeAr arcs (one per target), 92 science exposures (RR Lyrae, Rup 36 stars, CVs, spectrophotometric standards, a quasar); IRAF-era HeAr list (hear.dat)",
+  "raw": "smarts_dec06/raw",
+  "linelists": [
+   "smarts_dec06/hear_list.txt"
+  ],
+  "doppler": true,
+  "types": {
+   "s15m061203\\.00(1[1-9]|2\\d|3[0-5])": "bias",
+   "s15m061203\\.01(1[1-9]|2\\d|3[0-5])": "flat",
+   "s15m061203\\.(110[234]|1201|1[3-9]0[234]|2[0-9]0[234]|3[0-5]0[234])": [
+    "science",
+    "standard"
+   ],
+   "s15m061203\\.(1[013-9]01|2[0-9]01|3[0-5]01|1505|2205|2605|2705|2805|2905)": "arc"
+  },
+  "max_setups": 2,
+  "main": {
+   "kind": "slit",
+   "napertures": [
+    1,
+    3
+   ],
+   "nreliable_min": 1,
+   "wave_within": [
+    3000,
+    6000
+   ],
+   "min_frames": {
+    "arc": 20,
+    "science+standard": 75
+   }
+  },
+  "max_minutes": 30
  }
 }

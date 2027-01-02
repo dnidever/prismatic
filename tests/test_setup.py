@@ -83,3 +83,18 @@ def test_instruments_of_the_same_shape_are_split():
     # without names the red arc joins the main (blue) group, as before
     old = group_setups(types, _feats(prof), [(400, 400)]*8)
     assert sum(len(s['arc']) for s in old) == 2
+
+
+def test_fully_lit_long_slit_flats_share_a_setup():
+    """Lamp and twilight flats of a slit filling the window are one setup."""
+    from prismatic.classify.setup import group_setups, _fully_lit
+    ny = 120
+    yy = np.arange(ny)
+    lamp = 1000 + 4000*np.sin(np.pi*(yy + 20)/(ny + 40))      # vignetted
+    sky = 20000 + 80*yy                                      # nearly flat
+    assert _fully_lit(lamp) and _fully_lit(sky)
+    fib = np.where((yy % 10) < 4, 3000.0, 5.0)               # fibers: dark gaps
+    assert not _fully_lit(fib)
+    feats = [{'cross': lamp}, {'cross': sky}, {'cross': lamp*0.5 + 5}]
+    s = group_setups(['flat', 'flat', 'arc'], feats, [(ny, 600)]*3)
+    assert len(s) == 1 and sorted(s[0]['flat']) == [0, 1]

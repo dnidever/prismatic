@@ -289,3 +289,19 @@ def test_packed_echelle_orders_with_one_pixel_gaps():
     for ap in aps:
         x, _ = ap.centerline(np.array([0.0, ap.length]))
         assert min(x) < 40 and max(x) > nx - 40
+
+
+def test_slit_filling_the_readout_window():
+    """A long slit lit from one detector edge to the other is one slit."""
+    from prismatic.tracing import find_apertures
+    rng = np.random.default_rng(11)
+    ny, nx = 120, 600
+    x = np.arange(nx)
+    flat = np.tile(3000*(0.6 + 0.4*np.sin(np.pi*x/nx)), (ny, 1))
+    flat *= (0.8 + 0.2*np.sin(np.pi*(np.arange(ny)[:, None] + 20)/(ny + 40)))   # vignetting
+    flat += rng.normal(0, np.sqrt(flat) + 5)
+    aps = find_apertures(flat, kind='slit', axis='x')
+    assert len(aps) == 1 and aps.meta.get('detector_edges')
+    ap = aps[0]
+    lo, hi = ap.lower(ap.length/2), ap.upper(ap.length/2)
+    assert hi - lo > 0.95*(ny - 1)

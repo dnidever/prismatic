@@ -1066,7 +1066,7 @@ def refine_traces(image, aps, err=None, chunk=25.0, niter=2, maxdeg=3):
 # --- slits -------------------------------------------------------------------------
 
 def find_slits(work, axis='x', nbin=None, nsigma=5.0, rel=0.01, minfrac=0.1, maxgap=3,
-               edgedeg=2, image=None, err=None, minjump=0.3):
+               edgedeg=2, image=None, err=None, minjump=0.3, pad=0):
     """Find slits (pairs of rising and falling edges) in a flat.
 
     Rising and falling edges are linked into chains; each rising chain,
@@ -1099,6 +1099,13 @@ def find_slits(work, axis='x', nbin=None, nsigma=5.0, rel=0.01, minfrac=0.1, max
         Bins a chain may miss before it ends.  Default 3.
     edgedeg : int, optional
         Polynomial degree of the edges.  Default 2.
+    pad : int, optional
+        Rows of zeros added on both sides across the dispersion before the
+        edges are searched, so that the detector boundary counts as an edge.
+        Default 0.  When no slit is found with 0, the search is repeated
+        with 5: a long slit that fills the whole readout window (as when the
+        window is shorter than the slit) then becomes one slit bounded by
+        the detector, and ``meta['detector_edges']`` is set.
     image : numpy.ndarray, optional
         The flat in the original frame, for trimming the ends.  Default
         None.
@@ -1115,12 +1122,14 @@ def find_slits(work, axis='x', nbin=None, nsigma=5.0, rel=0.01, minfrac=0.1, max
         # narrow bins: a curved edge is smeared by its slope times the bin
         # width (echelle orders slope by ~0.3 near the detector edges)
         nbin = int(np.clip(nx//250, 3, 25))
-    cols, prof = binned_profiles(work, nbin)
+    cols, prof = binned_profiles(np.pad(work, ((pad, pad), (0, 0))) if pad else work, nbin)
     rise, fall = [], []
     for p in prof:
         r, f = find_edges1d(p, nsigma=nsigma, rel=rel, minjump=minjump)
-        rise.append(r)
-        fall.append(f)
+        # back to detector rows, kept on the detector (an edge found at the
+        # padding is the detector boundary)
+        rise.append(np.clip(np.asarray(r, float) - pad, 0.0, ny - 1.0) if pad else r)
+        fall.append(np.clip(np.asarray(f, float) - pad, 0.0, ny - 1.0) if pad else f)
     minpts = max(3, int(minfrac*len(cols)))
     rch = link_peaks(cols, rise, 1.5, maxgap=maxgap, minpts=minpts)
     fch = link_peaks(cols, fall, 1.5, maxgap=maxgap, minpts=minpts)
@@ -1182,6 +1191,15 @@ def find_slits(work, axis='x', nbin=None, nsigma=5.0, rel=0.01, minfrac=0.1, max
     shape = work.shape if axis == 'x' else work.shape[::-1]
     if image is not None:
         slits = [trim_ends(sl, image, err=err, nsigma=nsigma) for sl in slits]
+    if not slits and pad == 0:
+        # nothing bounded on both sides: a slit longer than the readout
+        # window is lit from one edge of the detector to the other
+        aps = find_slits(work, axis=axis, nbin=nbin, nsigma=nsigma, rel=rel, minfrac=minfrac,
+                         maxgap=maxgap, edgedeg=edgedeg, image=image, err=err, minjump=minjump,
+                         pad=5)
+        if len(aps):
+            aps.meta['detector_edges'] = True
+        return aps
     aps = ApertureSet(slits, shape=shape)
     aps.sort()
     for i, ap in enumerate(aps):

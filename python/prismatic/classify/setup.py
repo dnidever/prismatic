@@ -94,6 +94,35 @@ def group_setups(types, feats, shapes, threshold=0.8, margin=0.1, minscore=0.5, 
     return setups
 
 
+def _fully_lit(cross, floor=0.15):
+    """Whether a cross-dispersion profile is lit from one edge to the other.
+
+    Parameters
+    ----------
+    cross : array_like
+        The profile across the dispersion (``feats['cross']``).
+    floor : float, optional
+        The faintest part must be above this fraction of the brightest.
+        Fibers, slit masks and echelle orders have dark gaps between their
+        apertures; a long slit longer than the readout window does not.
+        Default 0.15.
+
+    Returns
+    -------
+    bool
+        True for a profile with no unlit part.
+    """
+    p = np.asarray(cross, float)
+    p = p[np.isfinite(p)]
+    if p.size < 10:
+        return False
+    # ignore the outermost 2% on each side (edge rows, transition pixels)
+    m = max(int(0.02*p.size), 1)
+    q = p[m:-m]
+    hi = np.percentile(q, 99)
+    return bool(hi > 0 and np.percentile(q, 1) > floor*hi)
+
+
 def _group_one(idx, types, feats, shape, threshold, margin, minscore, log, names, nprev):
     """Group the frames of one shape and instrument into setups.
 
@@ -124,7 +153,12 @@ def _group_one(idx, types, feats, shape, threshold, margin, minscore, log, names
     groups = []
     for i in flats:
         for g in groups:
-            if _corr(feats[i]['cross'], feats[g[0]]['cross'], maxlag=5) > threshold:
+            # a long slit that fills the readout window lights every row: its
+            # profile across the dispersion is only the slit illumination,
+            # which differs between a lamp and the twilight sky and says
+            # nothing about the setup; such flats go together
+            if (_corr(feats[i]['cross'], feats[g[0]]['cross'], maxlag=5) > threshold
+                    or (_fully_lit(feats[i]['cross']) and _fully_lit(feats[g[0]]['cross']))):
                 g.append(i)
                 break
         else:

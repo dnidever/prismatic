@@ -40,7 +40,7 @@ def _robust_std(a):
     return 1.4826*np.median(np.abs(a - np.median(a)))
 
 
-def find_overscan(image, maxfrac=0.2, nsig=8.0, others=None):
+def find_overscan(image, maxfrac=0.2, nsig=8.0, others=None, header_bias=None):
     """Find overscan/prescan strips at the edges of a bright frame.
 
     Each of the four edges is checked: the 95th-percentile profile must
@@ -63,6 +63,12 @@ def find_overscan(image, maxfrac=0.2, nsig=8.0, others=None):
         and hot pixels in long exposures, which an overscan never does.  With
         `others`, a candidate strip is kept only if its rate of such hits is
         far below that of the light-sensitive area.  Default None.
+    header_bias : tuple of slice, optional
+        ``(slice_y, slice_x)`` of the overscan the header declares (e.g.
+        BIASSEC, see :func:`header_bias_section`).  Used only when the
+        cosmic-ray test with `others` cannot tell (a small detector or short
+        exposures collect too few hits): the strip is then kept if the
+        header's section lies inside it.  Default None.
 
     Returns
     -------
@@ -109,9 +115,12 @@ def find_overscan(image, maxfrac=0.2, nsig=8.0, others=None):
             if others is not None:
                 w = _overscan_width(others, axis, side, k, sig)
                 if w is None:
-                    # cannot tell: treat the strip as detector (keeping unlit
-                    # pixels is harmless; cropping real data is not)
-                    continue
+                    # cannot tell from the pixels: trust the header's
+                    # overscan section if it lies inside the strip, else
+                    # treat the strip as detector (keeping unlit pixels is
+                    # harmless; cropping real data is not)
+                    if not _header_confirms(header_bias, axis, side, k, ny, nx):
+                        continue
                 elif w < 4:
                     continue
                 elif w < k - 2:
@@ -138,6 +147,64 @@ def find_overscan(image, maxfrac=0.2, nsig=8.0, others=None):
     return {'data': (ys, xs), 'overscan': strips,
             'level': float(np.median(levels)) if levels else None,
             'noise': float(np.median(noises)) if noises else None}
+
+
+def header_bias_section(header):
+    """Parse the header's overscan section (BIASSEC) into Python slices.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header or dict or None
+        A raw frame's header.
+
+    Returns
+    -------
+    tuple or None
+        ``(slice_y, slice_x)`` (0-based, end exclusive), or None if BIASSEC
+        is missing or not of the form ``[x0:x1,y0:y1]`` (1-based, inclusive).
+    """
+    import re
+    v = header.get('BIASSEC') if header is not None else None
+    m = re.match(r'\[\s*(\d+):(\d+)\s*,\s*(\d+):(\d+)\s*\]', str(v)) if v else None
+    if m is None:
+        return None
+    x0, x1, y0, y1 = (int(g) for g in m.groups())
+    if x1 < x0 or y1 < y0:
+        return None
+    return slice(y0 - 1, y1), slice(x0 - 1, x1)
+
+
+def _header_confirms(header_bias, axis, side, k, ny, nx):
+    """Whether a header overscan section lies inside a candidate edge strip.
+
+    Parameters
+    ----------
+    header_bias : tuple of slice or None
+        ``(slice_y, slice_x)`` from :func:`header_bias_section`.
+    axis : int
+        1 for a strip of columns, 0 for a strip of rows.
+    side : {'low', 'high'}
+        Which edge.
+    k : int
+        Width of the candidate strip in pixels.
+    ny, nx : int
+        Image shape.
+
+    Returns
+    -------
+    bool
+        True if the section spans (nearly) the whole edge and lies within the
+        outer `k` pixels (plus 2 pixels of slack for transition columns).
+    """
+    if header_bias is None:
+        return False
+    sy, sx = header_bias
+    along, across, n, nother = (sx, sy, nx, ny) if axis == 1 else (sy, sx, ny, nx)
+    if (across.stop - across.start) < 0.9*nother:
+        return False
+    if side == 'low':
+        return along.start >= 0 and along.stop <= k + 2
+    return along.start >= n - k - 2 and along.stop <= n
 
 
 def _overscan_width(others, axis, side, k, sig, thresh=15.0):

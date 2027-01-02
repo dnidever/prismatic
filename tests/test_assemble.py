@@ -299,3 +299,43 @@ def test_curved_arc_lines_are_arcs():
     types, conf, feats, axis = classify_frames([flat, arc, sci], exptimes=[20.0, 10.0, 600.0],
                                                names=['f', 'a', 's'], rn=3.0)
     assert types == ['flat', 'arc', 'science']
+
+
+def test_header_biassec_confirms_an_overscan_strip():
+    """With too few cosmic rays to tell, a strip matching BIASSEC is still found."""
+    from prismatic.detector import find_overscan
+    from prismatic.detector.basics import header_bias_section
+    rng = np.random.default_rng(7)
+    ny, nx, nos = 100, 400, 40
+    def frame(level):
+        im = np.full((ny, nx), 460.0) + rng.normal(0, 4.5, (ny, nx))
+        im[:, :nx-nos] += level
+        return im
+    bright = frame(20000)
+    others = [frame(300) for _ in range(4)]      # short exposures: no cosmic rays
+    sec = find_overscan(bright, others=others)
+    assert sec['data'][1].stop == nx            # cannot tell from the pixels
+    hb = header_bias_section({'BIASSEC': '[{:d}:{:d},1:{:d}]'.format(nx-nos+11, nx, ny)})
+    sec = find_overscan(bright, others=others, header_bias=hb)
+    assert abs(sec['data'][1].stop - (nx - nos)) <= 3
+    assert header_bias_section({'BIASSEC': 'none'}) is None
+
+
+def test_barycentric_from_observatory_name():
+    """A header with only OBSERVAT = 'CTIO' gets the site from astropy."""
+    from prismatic.analysis import barycentric_correction
+    from prismatic.analysis.doppler import site_from_name
+    if site_from_name({'OBSERVAT': 'CTIO'}) is None:
+        pytest.skip('astropy site registry not available (offline)')
+    h = fits.Header()
+    h['OBSERVAT'] = 'CTIO'
+    h['RA'], h['DEC'] = '23:43:30.15', '-30:12:06.4'
+    h['DATE-OBS'] = '2006-12-03T23:36:28.422'
+    h['EXPTIME'] = 100.0
+    v = barycentric_correction(h)
+    assert v is not None and abs(v) < 30
+    h2 = h.copy()
+    h2['SITELAT'], h2['SITELONG'], h2['SITEALT'] = site_from_name({'OBSERVAT': 'CTIO'})
+    assert v == pytest.approx(barycentric_correction(h2), abs=1e-6)
+    assert site_from_name({'OBSERVAT': 'Las Campanas Observatory'}) is not None
+    assert site_from_name({'OBSERVAT': 'Nowhere'}) is None

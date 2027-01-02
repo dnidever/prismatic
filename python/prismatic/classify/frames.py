@@ -545,15 +545,28 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
     feats = [frame_features(im, rn) for im in images]
 
     # Dispersion axis.  Flats and continuum frames are smooth along the
-    # dispersion: their lineness is near zero along one axis only.  Arcs are
-    # not smooth along either axis, so they do not vote.  Without such
-    # frames, fall back to the sharpness vote of `dispersion_axis`.
+    # dispersion: their lineness is near zero along one axis only.  Arcs of
+    # fibers, slit masks and echelles are not smooth along either axis, so
+    # they do not vote.  But in a long slit everything is smoothest ALONG THE
+    # SLIT (flats, twilight and above all the arcs, whose lines cross the
+    # whole slit and look like a fiber flat turned by 90 degrees), so those
+    # votes point the wrong way.  A frame whose header calls it an arc and
+    # that is smooth along one axis is a long-slit arc: it votes for its
+    # LINED axis, with double weight (its lines are the clearest evidence in
+    # the night).  Without any votes, fall back to the sharpness vote of
+    # `dispersion_axis`.
     votes = {'x': 0.0, 'y': 0.0}
     method = 'smoothness'
-    for f in feats:
+    nlongarc = 0
+    for i, f in enumerate(feats):
         if f['lit'] > 0.005 and min(f['lineness_x'], f['lineness_y']) < 0.05:
             lx, ly = max(f['lineness_x'], 1e-3), max(f['lineness_y'], 1e-3)
-            votes['x' if lx < ly else 'y'] += abs(np.log(lx/ly))*f['lit']
+            w = abs(np.log(lx/ly))*f['lit']
+            if header_types[i] == 'arc' and max(lx, ly) > 0.3:
+                votes['x' if lx > ly else 'y'] += 2*w
+                nlongarc += 1
+            else:
+                votes['x' if lx < ly else 'y'] += w
     if votes['x'] + votes['y'] == 0:
         method = 'sharpness'
         for f in feats:
@@ -565,7 +578,7 @@ def classify_frames(images, exptimes=None, header_types=None, names=None, rn=Non
         tot = votes['x'] + votes['y']
         log.add('classify', 'dispersion_axis', axis,
                 confidence=votes[axis]/tot if tot > 0 else 0.5,
-                evidence={'votes': votes, 'method': method})
+                evidence={'votes': votes, 'method': method, 'long_slit_arcs': nlongarc})
     # recompute the axis-dependent features with the common axis
     # (from the values kept for both axes: no second pass over the pixels)
     for i, f in enumerate(feats):
