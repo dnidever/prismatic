@@ -3,7 +3,7 @@ Prismatic
 
 .. image:: _static/logo/prismatic_logo.svg
    :alt: Prismatic
-   :width: 480px
+   :width: 300px
    :align: center
 
 Prismatic turns raw spectroscopic exposures into extracted, wavelength-calibrated
