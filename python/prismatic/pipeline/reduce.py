@@ -124,6 +124,9 @@ class Reduction:
         self.parts = {}
         self.stitch = []
         self.stitched = {}
+        # sky-line widths against the arc lines, per science frame
+        # (:func:`prismatic.wavecal.resolution.sky_line_check`)
+        self.sky_lsf = {}
         # Doppler's normalized spectra and models (for the QA report)
         self.doppler_models = {}
 
@@ -190,6 +193,17 @@ class Reduction:
                 out.append('           LSF: {:s}, median FWHM {:.2f} samples from {:d} lines'.format(
                     'Gauss-Hermite order {:d}'.format(lsf.horder) if lsf.horder else 'Gaussian',
                     lsf.meta.get('fwhm_median', np.nan), lsf.meta.get('nlines', 0)))
+            res = s.get('resolution')
+            if res:
+                out.append('           resolving power R = {:.0f} (16-84%: {:.0f}-{:.0f}), '
+                           'FWHM {:.2f} A, {:d} apertures'.format(
+                               res['R_median'], res['R_p16'], res['R_p84'], res['fwhm_A_median'],
+                               res['napertures']))
+            sk = [v for v in self.sky_lsf.values() if v.get('setup') == k and v['nlines'] > 0]
+            if sk:
+                rr = np.array([v['ratio'] for v in sk])
+                out.append('           sky lines: width / arc width {:.3f} (range {:.3f}-{:.3f}) '
+                           'in {:d} frames'.format(np.median(rr), rr.min(), rr.max(), len(sk)))
         for name, d in self.stacks.items():
             out.append('  stack {:s}: {:d} exposures'.format(name, len(d['frames'])))
         if self.stars:
@@ -255,11 +269,15 @@ class Reduction:
                 'kind': s.get('kind'), 'napertures': 0 if aps is None else len(aps),
                 'nsolutions': len(sols), 'nreliable': len(rel),
                 'wave_range': [float(min(lo)), float(max(hi))] if lo else None,
+                'resolution': None if not s.get('resolution') else
+                {key: s['resolution'][key] for key in ('R_median', 'R_p16', 'R_p84', 'fwhm_A_median')},
                 **{key: [names[i] for i in s.get(key, [])]
                    for key in ('flat', 'arc', 'science', 'standard')}})
         m['stacks'] = {n: list(d['frames']) for n, d in self.stacks.items()}
         m['stars'] = {n: [int(np.sum(t['is_star'])), len(t)] for n, t in self.stars.items()
                       if len(t)}
+        m['sky_lsf'] = {n: {key: v[key] for key in ('setup', 'nlines', 'ratio', 'ratio_err')}
+                        for n, v in self.sky_lsf.items()}
         m['nwarnings'] = sum(1 for e in self.log if e['decision'] == 'warning')
         tm = self.log.timings()
         m['timing'] = {k: round(t, 1) for k, (t, n) in tm.items()}
@@ -287,6 +305,7 @@ class Reduction:
             m['setups'].extend(dict(st, detector=str(det)) for st in pm['setups'])
             m['stacks'].update(pm['stacks'])
             m['stars'].update(pm['stars'])
+            m.setdefault('sky_lsf', {}).update(pm.get('sky_lsf', {}))
             m['nwarnings'] += pm['nwarnings']
             for k, t in pm['timing'].items():
                 m['timing'][k] = round(m['timing'].get(k, 0.0) + t, 1)
@@ -362,6 +381,9 @@ class Reduction:
         with open(os.path.join(outdir, 'summary.json'), 'w') as f:
             json.dump(_plain(self.metrics()), f, indent=1)
         self.frame_table().write(os.path.join(outdir, 'frames.ecsv'), overwrite=overwrite)
+        with open(os.path.join(outdir, 'resolution.json'), 'w') as f:
+            json.dump(_plain({'setups': [s.get('resolution') for s in self.setups],
+                              'sky_lsf': self.sky_lsf}), f, indent=1)
         for k, s in enumerate(self.setups):
             aps = s.get('apertures')
             if aps is not None:
@@ -597,7 +619,9 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
     else:
         order = np.argsort([-(f.exptime or 0) for f in frames])
     others = [frames[i].data for i in order[:max_overscan_frames]]
-    sec = find_overscan(bright.data, others=[o for o in others if o.shape == bright.shape])
+    from ..detector.basics import header_bias_section
+    sec = find_overscan(bright.data, others=[o for o in others if o.shape == bright.shape],
+                        header_bias=header_bias_section(bright.header))
     log.add('detector', 'overscan', [list(map(list, [(ax, sl.start, sl.stop)])) for ax, sl in sec['overscan']],
             evidence={'data': [[sec['data'][0].start, sec['data'][0].stop],
                                [sec['data'][1].start, sec['data'][1].stop]],
@@ -795,6 +819,7 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
                 s['lsf'] = fit_lsf(aex, log=log, name=tag)
             except Exception as e:
                 log.warn('lsf', tag, 'LSF not measured: {}'.format(e))
+            _measure_resolution(s, aex, log, tag)
             log.lap('lsf', tag)
         else:
             log.warn('wavecal', tag, 'no arc frames')
@@ -829,6 +854,8 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
                 R.calibrated[names[i]] = cal
             log._record('extract', names[i], dt)
         log._tlap = time.perf_counter()
+        _check_sky_lines(R, s, k, jobs, names, log)
+        log.lap('sky_lsf', tag)
         R.setups.append(s)
     # --- 7. stacks: exposures of one field combined ------------------------------
     _make_stacks(R)
@@ -842,6 +869,105 @@ def reduce(source, linelist=None, overrides=None, outdir=None, solve_wavelength=
     if verbose:
         print(R.summary())
     return R
+
+
+def _measure_resolution(s, aex, log, tag):
+    """Resolving power of a setup and its arc line widths (for the sky check).
+
+    Fills ``s['resolution']`` (:func:`~prismatic.wavecal.resolution.setup_resolution`,
+    also kept in the LSF's ``meta`` so that it is written with it) and
+    ``s['arc_widths']`` (:func:`~prismatic.wavecal.resolution.arc_width_model`).
+
+    Parameters
+    ----------
+    s : dict
+        The setup, with ``lsf`` and ``solutions`` when they were found.
+    aex : Extraction
+        The extracted master arc.
+    log : DecisionLog
+        Where the result (or a warning) is recorded.
+    tag : str
+        The setup's name in the log.
+    """
+    from ..wavecal.resolution import setup_resolution, arc_width_model
+    s['resolution'] = None
+    s['arc_widths'] = {}
+    try:
+        res = setup_resolution(s.get('lsf'), s.get('solutions'))
+        s['resolution'] = res
+        if res is not None:
+            s['lsf'].meta['resolution'] = res
+            log.add('resolution', tag, 'R = {:.0f}'.format(res['R_median']),
+                    evidence={k: v for k, v in res.items() if k != 'per_aperture'})
+        s['arc_widths'] = arc_width_model(aex)
+    except Exception as e:      # never stop the reduction for this
+        log.warn('resolution', tag, 'resolution not measured: {}'.format(e))
+
+
+#: At most this many science frames per setup get the sky-line check,
+#: spread evenly through the night (the check takes ~25 s a frame on
+#: line-rich infrared spectra such as FIRE's, and a sample is enough).
+SKY_MAXFRAMES = 10
+
+
+def _check_sky_lines(R, s, k, jobs, names, log, maxframes=SKY_MAXFRAMES):
+    """Compare sky-line widths in the science frames with the arc lines.
+
+    Fills ``R.sky_lsf[name]`` (:func:`~prismatic.wavecal.resolution.sky_line_check`
+    plus ``setup``, the setup index) for up to ``maxframes`` extracted science
+    or standard frames, spread evenly through the setup's list, and warns when the sky lines are more than
+    :data:`~prismatic.wavecal.resolution.SKY_RATIO_WARN` wider or narrower
+    than the arc lines (with at least 10 lines).
+
+    Parameters
+    ----------
+    R : Reduction
+        The reduction (``spectra`` of the frames already filled).
+    s : dict
+        The setup, with ``arc_widths``, ``kind`` and ``resolution``.
+    k : int
+        Index of the setup.
+    jobs : list of int
+        Indices of the setup's science and standard frames.
+    names : list of str
+        Frame names.
+    log : DecisionLog
+        Where the results are recorded.
+    maxframes : int, optional
+        Most frames to check (default :data:`SKY_MAXFRAMES`).
+    """
+    from ..wavecal.resolution import sky_line_check, SKY_RATIO_WARN
+    model = s.get('arc_widths') or {}
+    if not model:
+        return
+    done = [i for i in jobs if R.spectra.get(names[i]) is not None]
+    if len(done) > maxframes:
+        # an even sample through the night, first and last frames included
+        pick = np.unique(np.round(np.linspace(0, len(done) - 1, maxframes)).astype(int))
+        log.add('sky_lsf', 'setup{}'.format(k + 1),
+                'sky-line check on {} of {} frames'.format(len(pick), len(done)))
+        done = [done[j] for j in pick]
+    for i in done:
+        name = names[i]
+        ex = R.spectra.get(name)
+        if ex is None:
+            continue
+        try:
+            r = sky_line_check(ex, model, kind=s['kind'], resolution=s.get('resolution'))
+        except Exception as e:      # a failed check must not stop the night
+            log.warn('sky_lsf', name, 'sky-line check failed: {}'.format(e))
+            continue
+        r['setup'] = k
+        R.sky_lsf[name] = r
+        if r['nlines'] == 0:
+            log.add('sky_lsf', name, 'no usable sky lines', evidence=r)
+            continue
+        log.add('sky_lsf', name, 'sky/arc width {:.3f}'.format(r['ratio']), evidence=r)
+        if r['nlines'] >= 10 and abs(r['ratio'] - 1) > SKY_RATIO_WARN:
+            log.warn('sky_lsf', name, 'sky lines are {:.0f}% {} than the arc lines ({:d} lines): '
+                     'focus or resolution changed since the arcs?'.format(
+                         100*abs(r['ratio'] - 1), 'wider' if r['ratio'] > 1 else 'narrower',
+                         r['nlines']))
 
 
 def _reduce_detectors(parts, R, outdir=None, verbose=False, **kwargs):
@@ -884,6 +1010,7 @@ def _reduce_detectors(parts, R, outdir=None, verbose=False, **kwargs):
         R.calibrated.update(sub.calibrated)
         R.stacks.update(sub.stacks)
         R.stars.update(sub.stars)
+        R.sky_lsf.update(sub.sky_lsf)
         R.doppler_models.update(sub.doppler_models)
         for s in sub.setups:
             s['detector'] = det

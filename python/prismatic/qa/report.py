@@ -567,6 +567,7 @@ class _SetupReport:
                             '{} samples. {}</p>'.format(int(lsf.meta.get('nlines', 0)),
                                                         fmt(lsf.meta.get('fwhm_median'), '{:.2f}'),
                                                         self._product_link(lsff)))
+                body.append(self._resolution_section(lsf.meta.get('resolution')))
             except Exception as e:
                 if self.opts.get('raise_errors'):
                     raise
@@ -594,6 +595,9 @@ class _SetupReport:
         nums = ('{} · {:d} apertures · wave {:d}/{:d} reliable{} · {:d} frames, {:d} stacks'.format(
             esc(s.get('kind') or '?'), naper, nrel, nsol,
             ' · {:.0f}-{:.0f} A'.format(*wr) if wr else '', len(self.frames), len(self.stacks)))
+        rs = self.summ.get('resolution') or {}
+        if rs.get('R_median'):
+            nums += ' · R {:.0f}'.format(rs['R_median'])
         if self.opts.get('verbose'):
             print('qa: {} done in {:.1f} s'.format(self.label, time.time() - t0))
         return {'label': self.label, 'href': self.tag + '.html', 'thumb': thumb, 'nums': nums,
@@ -651,6 +655,57 @@ class _SetupReport:
         out = [(f, self._spec_file(f)) for f in self.frames]
         out += [(n, os.path.join(self.pdir, n + '.fits')) for n in self.stacks]
         return out
+
+    def _resolution_section(self, res):
+        """HTML of the resolving power and the sky-line check of this setup.
+
+        Parameters
+        ----------
+        res : dict or None
+            The setup's resolution (``meta['resolution']`` of its LSF, from
+            :func:`prismatic.wavecal.resolution.setup_resolution`).
+
+        Returns
+        -------
+        str
+            A heading, a line with R, and a table with one row per science
+            frame from ``resolution.json`` (sky/arc line-width ratio, its
+            error, the ratio in the first and last third of the spectrum,
+            and the resolving power the sky lines imply).  Ratios more than
+            10% from 1 are marked.
+        """
+        out = ['<h2>Resolution</h2>']
+        if res:
+            out.append('<p>Resolving power from the arc LSF: R = {} (16-84%: {}-{}; range {}-{}), '
+                       'FWHM {} A, over {:d} apertures with reliable wavelengths.</p>'.format(
+                           fmt(res.get('R_median'), '{:.0f}'), fmt(res.get('R_p16'), '{:.0f}'),
+                           fmt(res.get('R_p84'), '{:.0f}'), fmt(res.get('R_min'), '{:.0f}'),
+                           fmt(res.get('R_max'), '{:.0f}'), fmt(res.get('fwhm_A_median'), '{:.2f}'),
+                           int(res.get('napertures', 0))))
+        else:
+            out.append('<p>No resolving power (no LSF or no reliable wavelength solution).</p>')
+        sky = (_read_json(os.path.join(self.pdir, 'resolution.json'), {}) or {}).get('sky_lsf', {})
+        rows, cls = [], []
+        for name in self.frames:
+            v = sky.get(name)
+            if not v:
+                continue
+            ratio = v.get('ratio')
+            rows.append([esc(name), str(int(v.get('nlines', 0))), fmt(ratio, '{:.3f}'),
+                         fmt(v.get('ratio_err'), '{:.3f}'), fmt(v.get('ratio_first'), '{:.3f}'),
+                         fmt(v.get('ratio_last'), '{:.3f}'), fmt(v.get('R_sky'), '{:.0f}')])
+            bad = (ratio is not None and np.isfinite(ratio) and v.get('nlines', 0) >= 10
+                   and abs(ratio - 1) > 0.10)
+            cls.append('bad' if bad else '')
+        if rows:
+            out.append(table(['frame', 'sky lines', 'sky/arc FWHM', 'error', 'blue third',
+                              'red third', 'R from sky'], rows, '{}_sky'.format(self.tag),
+                             row_classes=cls, numeric=(1, 2, 3, 4, 5, 6)))
+            out.append('<p class="legend">Widths of the night-sky emission lines in each exposure '
+                       'over those of the arc lines in the same aperture and at the same place '
+                       'along the spectrum (same Gaussian fits). About 1 means the arcs describe '
+                       'the science frames; red rows differ by more than 10%.</p>')
+        return ''.join(out)
 
     def _frame_pages(self):
         """Write one page per science frame and stack, and keep their spectra.

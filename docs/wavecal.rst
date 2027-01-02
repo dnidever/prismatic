@@ -244,6 +244,50 @@ extraction of science frames has nearly the same LSF when the PSF changes little
 across the aperture. For a wide slit that the object does not fill, the science
 LSF is narrower than the arc's, as with any arc-based LSF.
 
+.. _resolution:
+
+Resolving power and the sky-line check
+--------------------------------------
+
+Right after the LSF, the pipeline turns it into the resolving power
+:math:`R = \lambda/\mathrm{FWHM}`
+(:func:`~prismatic.wavecal.resolution.setup_resolution`). The LSF gives the FWHM
+in samples and each aperture's wavelength solution gives the dispersion, so R is
+evaluated at 9 places along every aperture with a reliable solution. The median,
+16th-84th percentiles and range are logged, printed in the summary
+(``resolving power R = ...``), kept in ``summary.json`` and in the LSF file's
+metadata, and shown in the QA report.
+
+The arcs are often taken hours away from the science exposures. So for the
+science and standard frames the pipeline also measures the widths of the
+night-sky emission lines and compares them with the arc lines
+(:func:`~prismatic.wavecal.resolution.sky_line_check`). For slits the fitted
+sky spectrum is used; for fibers, the extracted spectra (every fiber sees the
+sky lines). Both widths come from the same Gaussian line fits
+(:func:`~prismatic.wavecal.find_lines`), and each sky line is compared with the
+arc width at the same place in the same aperture (a quadratic of arc FWHM along
+the spectrum), so the ratio does not depend on the profile's shape. The
+frame's result is the median ratio over its lines (up to 40 apertures and 40
+lines each), with its error and the medians in the blue and red thirds of the
+spectrum. A ratio more than 10% from 1, with at least 10 lines, is logged as a
+warning: the focus or resolution probably changed since the arcs. A night
+with more than 10 frames in a setup has 10 of them checked, spread evenly
+from the first to the last (the check takes about 25 s a frame on line-rich
+infrared spectra). The results are in ``resolution.json``.
+
+Only sky lines whose peak is at least half the sky continuum under them, and
+that are less than twice as wide as the arc lines, are used: night-sky lines are
+unresolved, while the bumps left between blended absorption lines of a moonlit
+(solar) sky are broad and low. So changes of width up to a factor of two are
+measured, and a frame without real sky lines (a short exposure, or the blue
+under a bright moon) gets no ratio rather than a wrong one.
+
+The check measures the resolution for light that fills the slit. A star in a
+wide slit under good seeing can be sharper than both the arc and the sky lines.
+Close doublets among the near-infrared OH lines broaden their fitted widths at
+low resolution when they are not resolved; the median over many lines limits
+that.
+
 Performance on synthetic arcs
 -----------------------------
 
