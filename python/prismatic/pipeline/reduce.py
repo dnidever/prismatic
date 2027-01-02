@@ -124,6 +124,8 @@ class Reduction:
         self.parts = {}
         self.stitch = []
         self.stitched = {}
+        # Doppler's normalized spectra and models (for the QA report)
+        self.doppler_models = {}
 
     def frame_table(self):
         """Make a table of the frames.
@@ -404,6 +406,9 @@ class Reduction:
                          overwrite=overwrite)
             vstack(list(self.stars.values())).write(os.path.join(outdir, 'stars.fits'),
                                                     overwrite=overwrite)
+        # small extras for the QA report: master images, arc lines, Doppler models
+        from ..qa import write_qa_products
+        write_qa_products(self, outdir, overwrite=overwrite)
 
 
 def _header_gain(frames):
@@ -879,6 +884,7 @@ def _reduce_detectors(parts, R, outdir=None, verbose=False, **kwargs):
         R.calibrated.update(sub.calibrated)
         R.stacks.update(sub.stacks)
         R.stars.update(sub.stars)
+        R.doppler_models.update(sub.doppler_models)
         for s in sub.setups:
             s['detector'] = det
             R.setups.append(s)
@@ -999,7 +1005,8 @@ def _run_doppler(R, air=True, nproc=1):
                 continue
             try:
                 R.stars[name] = fit_stars(sps, lsf=lsf, header=byname[name].header, frame=name,
-                                          air=air, nproc=nproc, log=log)
+                                          air=air, nproc=nproc, log=log,
+                                          models=R.doppler_models.setdefault(name, {}))
             except Exception as e:     # one frame must not stop the night
                 log.warn('doppler', name, 'Doppler step failed: {}'.format(e))
     # the stacks of several exposures (higher S/N)
@@ -1009,7 +1016,8 @@ def _run_doppler(R, air=True, nproc=1):
             continue
         try:
             R.stars[name] = fit_stars(sps, lsf=R.setups[d['setup']].get('lsf'), header=d['header'],
-                                      frame=name, air=air, nproc=nproc, log=log)
+                                      frame=name, air=air, nproc=nproc, log=log,
+                                      models=R.doppler_models.setdefault(name, {}))
         except Exception as e:
             log.warn('doppler', name, 'Doppler step failed: {}'.format(e))
 
