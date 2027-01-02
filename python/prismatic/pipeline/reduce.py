@@ -99,6 +99,14 @@ class Reduction:
         attributes then hold everything of all detectors together (each
         setup with a ``'detector'`` key, each log subject prefixed with
         ``'chip<id>/'``).  Empty for a single detector.
+    stitch : list of dict
+        For a mosaic: one entry per pair of neighboring chips that share
+        split slits (:func:`prismatic.pipeline.stitch.stitch_mosaic`), with
+        the facing edges, orientation, gap and the slit pairs.
+    stitched : dict
+        For a mosaic: exposure or stack name without the chip number ->
+        list of Spectrum, every slit once, with the pieces of slits split
+        between two chips joined.  Empty when nothing was joined.
     """
 
     def __init__(self):
@@ -114,6 +122,8 @@ class Reduction:
         self.stacks = {}
         self.stars = {}
         self.parts = {}
+        self.stitch = []
+        self.stitched = {}
 
     def frame_table(self):
         """Make a table of the frames.
@@ -150,6 +160,11 @@ class Reduction:
             for det, p in self.parts.items():
                 out.append('detector {}:'.format(det))
                 out.extend('  ' + line for line in p.summary().split('\n'))
+            if self.stitch:
+                out.append('stitched: ' + ', '.join(
+                    'chips {}+{} {:d} slits'.format(p['detectors'][0], p['detectors'][1],
+                                                     len(p['slits'])) for p in self.stitch)
+                    + ' ({:d} exposures/stacks)'.format(len(self.stitched)))
             return '\n'.join(out)
         out = ['Prismatic reduction: {:d} frames'.format(len(self.frames))]
         counts = {}
@@ -274,6 +289,14 @@ class Reduction:
             for k, t in pm['timing'].items():
                 m['timing'][k] = round(m['timing'].get(k, 0.0) + t, 1)
         m['time_total'] = round(sum(m['timing'].values()), 1)
+        m['stitch'] = {'pairs': {'+'.join(str(d) for d in p['detectors']): len(p['slits'])
+                                 for p in self.stitch},
+                       'nslits': sum(len(p['slits']) for p in self.stitch),
+                       'nreliable': sum(sum(1 for ea, eb in zip(*p['ends'])
+                                            if ea['reliable'] and eb['reliable'])
+                                        for p in self.stitch),
+                       'gaps': [round(p['gap'], 1) for p in self.stitch],
+                       'nexposures': len(self.stitched)}
         return m
 
     def write(self, outdir, overwrite=True):
@@ -289,7 +312,10 @@ class Reduction:
         ``stars.fits`` (all of them) when the Doppler step was run.  For a
         mosaic of separate detectors, each detector's products go to
         ``chip<id>/`` and the log, summary, frame table and ``stars.fits``
-        of all detectors to `outdir` itself.
+        of all detectors to `outdir` itself, with ``stitched_<exposure>.fits``
+        for every exposure or stack whose split slits were joined (one
+        table per slit; ``PARTS`` in its header names the pieces,
+        ``GAP`` the gap in pixels).
 
         Parameters
         ----------
@@ -312,6 +338,23 @@ class Reduction:
                 from astropy.table import vstack
                 vstack(list(self.stars.values())).write(os.path.join(outdir, 'stars.fits'),
                                                         overwrite=overwrite)
+            for base, sps in self.stitched.items():
+                from astropy.io import fits
+                hl = [fits.PrimaryHDU()]
+                hl[0].header['NSPEC'] = len(sps)
+                for k, sp in enumerate(sps):
+                    h = fits.BinTableHDU(sp.to_table(), name='SPEC{:d}'.format(k))
+                    h.header['PARTS'] = ','.join('chip{}:{}'.format(q['detector'], q['id'])
+                                                 for q in sp.meta.get('parts', []))
+                    if 'gap' in sp.meta:
+                        h.header['GAP'] = (round(float(sp.meta['gap']), 2), 'pixels between the chips')
+                        h.header['EDGERAT'] = (float(np.nan_to_num(sp.meta['edge_ratio'])),
+                                               'red/blue median flux at the gap')
+                        h.header['NBLUE'] = (int(sp.meta['parts'][0]['n']), 'samples of the blue piece')
+                        h.header['WRELIAB'] = bool(sp.meta.get('reliable'))
+                    hl.append(h)
+                fits.HDUList(hl).writeto(os.path.join(outdir, 'stitched_' + base + '.fits'),
+                                         overwrite=overwrite)
             return
         self.log.write(os.path.join(outdir, 'decisions.json'))
         with open(os.path.join(outdir, 'summary.json'), 'w') as f:
@@ -852,6 +895,12 @@ def _reduce_detectors(parts, R, outdir=None, verbose=False, **kwargs):
         if len(set(ts)) > 1:
             R.log.warn('classify', base, 'detectors disagree about the type',
                        evidence={'types': ts})
+    # slits whose spectrum runs from one chip onto the next: join the pieces
+    from .stitch import stitch_mosaic
+    try:
+        stitch_mosaic(R)
+    except Exception as e:      # an extra: never stop the night
+        R.log.warn('stitch', 'mosaic', 'stitching failed: {}'.format(e))
     if outdir is not None:
         R.write(outdir)
     if verbose:

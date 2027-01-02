@@ -83,6 +83,7 @@
   "max_setups": 8,
   "main": {"kind": "slit", "napertures": [5, 80], "nreliable_min": 3,
            "wave_within": [5500, 10000], "min_frames": {"science+standard": 3}},
+  "min_stitched": 30,
   "max_minutes": 90
  }
 }

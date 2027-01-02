@@ -39,6 +39,9 @@ main : dict
 min_stars : dict
     Spectrum set name (a regular expression) -> minimum number of spectra
     called stars by the Doppler step.
+min_stitched : int
+    Mosaics: the fewest slits whose pieces on two chips must be joined
+    (``summary['stitch']['nslits']``).
 max_minutes : float
     Time budget for the whole reduction (from the step timings).
 """
@@ -188,6 +191,11 @@ def check_night(exp, summary):
         hit = {n: v for n, v in summary.get('stars', {}).items() if rx.match(n)}
         best = max((v[0] for v in hit.values()), default=0)
         res.append(('stars {:s} >= {:d}'.format(pat, nmin), best >= nmin, str(best)))
+    if 'min_stitched' in exp:
+        st = summary.get('stitch') or {}
+        n = st.get('nslits', 0)
+        res.append(('stitched slits >= {:d}'.format(exp['min_stitched']), n >= exp['min_stitched'],
+                    '{:d} ({})'.format(n, st.get('pairs', {}))))
     if 'max_minutes' in exp:
         t = summary.get('time_total', 0)/60.0
         slow = sorted(summary.get('timing', {}).items(), key=lambda kv: -kv[1])[:3]

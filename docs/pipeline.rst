@@ -14,7 +14,8 @@ The automatic pipeline
    with one ``summary.json``, ``decisions.json``, ``frames.ecsv`` and
    ``stars.fits`` for the whole mosaic; log subjects are prefixed
    ``chip<c>/``, and the chips' calls for one exposure are compared. A
-   spectrum that crosses from one chip into another is for now two spectra.
+   slit whose spectrum runs from one chip across the gap onto the next is
+   joined after all chips are done (see :ref:`stitching`).
    Amplifiers of one CCD (M2FS's ``OPAMP``) are assembled, not split.
 2. **Overscan.** The overscan is found from the pixels, not from header sections
    (see :doc:`detector`).
@@ -88,6 +89,45 @@ The automatic pipeline
     than 2 km/s are not stacked.
 12. **Doppler** (optional). Every calibrated spectrum and every stack is fitted
     (see below).
+
+.. _stitching:
+
+Joining spectra split between chips
+-----------------------------------
+
+In a mosaic (e.g. IMACS) the spectrum of a slit can start on one chip and end
+on the chip next to it along the dispersion. After every chip is reduced,
+:func:`prismatic.pipeline.stitch.stitch_mosaic` finds these slits and joins the
+two pieces.
+
+- **Neighbors** come from the chip positions in the headers (``DETSEC``, or
+  IMACS's ``CHOFFX``/``CHOFFY`` with ``SCALE``): side by side along the
+  dispersion and aligned across it. Without positions nothing is joined.
+- **Facing edges and orientation** come from the data, not the headers
+  (IMACS chips 5-8 are turned by 180 degrees relative to 1-4, which no card
+  says). Each trace that ends at a chip edge gives its position across the
+  dispersion, its wavelength there and how fast the wavelength changes toward
+  the edge. For each choice of edges and of mirroring, pairs of reliable
+  ends qualify if the wavelength rises toward one edge and falls toward the
+  other and the jump means a gap of -50 to 400 pixels. The pairs then vote on
+  one cross offset (within 8 pixels, with a linear term for a small rotation)
+  and one gap (within 20 pixels). The choice with the most votes wins if it
+  has at least 3.
+- **All ends** at the facing edges (reliable wavelengths or not) are then
+  paired by position. A pair whose two pieces both have reliable wavelengths
+  must also fit the gap.
+
+The joined spectrum is the blue piece then the red piece, with no samples in
+the gap. Nothing is resampled or rescaled. ``meta['edge_ratio']``, the red
+piece's median flux over the blue one's next to the gap, shows how well the
+chips' responses agree. Spectra of exposures and of stacks are joined.
+``stitched_<exposure>.fits`` holds every slit of the mosaic once: joined
+slits with ``PARTS`` (e.g. ``chip4:17,chip7:34``), ``GAP`` and ``EDGERAT``
+in their headers, and the slits that lie on a single chip as they are.
+
+On the IMACS mask 350-2 every chip pair (1+6, 2+5, 3+8, 4+7) comes out with
+facing top edges, mirrored across the dispersion, and a gap of 56-58 pixels
+(the header positions imply 82).
 
 .. _classification:
 
