@@ -58,9 +58,13 @@ The automatic pipeline
    nearest order. Each order is then predicted from a fit of m·λ(x, m) to the
    solved ones, shifted to its lines and refined. The number of hypotheses
    tried enters each false-alarm probability. The consistency test then uses
-   m·λ against m at a common column. On FIRE, one blind seed (order 20) gave
-   the right order numbers (31 to 11) and 10 reliable orders, each within
-   0.5 Å of FIREHOSE's own solution. Coverage is limited by the line list.
+   m·λ against m at a common column. On FIRE, one blind seed gives the right
+   order numbers (31 to 11). With a near-infrared ThAr list of lamp-measured
+   argon (PypeIt's MOSFIRE and GNIRS lines) and the strongest Redman et al.
+   (2014) thorium lines (``benchmarks/linelists``), 13 of the 21 orders are
+   reliable, and 12 of them agree with FIREHOSE's own solution to 0.1 pixel.
+   A list built from the NIST tables alone gives none: they hold few of the
+   argon lines that dominate a ThAr lamp in the infrared.
    A slit mask with unrelated slits gets nothing from this step and is left
    as it was. In a slit mask the consistency test cannot use trends with the
    aperture number either: each slit's position in the mask sets its
@@ -80,7 +84,27 @@ The automatic pipeline
     (left-over illumination and flat-field errors) and, in long profiles, the
     profile's scatter. When the slits are numbered echelle orders, all
     orders' profiles are also stacked, and orders where the star is too faint
-    to find alone take its position and width from the stack.
+    to find alone take its position and width from the stack. In a long slit
+    (60 pixels or more) the star is found after a 31-pixel running median is
+    subtracted from the profile, and peaks within max(6 px, 3% of the slit)
+    of its ends are ignored: what the flat leaves along a long slit is broad
+    and can outshine a faint star, while the star is narrow.
+
+    A star is rarely at one place along the whole slit: atmospheric
+    dispersion and the slit's alignment move it by several pixels from one
+    end of the spectrum to the other (4 to 12 pixels on SMARTS, with a
+    Gaussian sigma of 1.6). So the star is traced: its center and width are
+    measured in 16 blocks along the slit (a Gaussian fit to each block's
+    median profile) and fitted with smooth curves, a cubic for the center and
+    a straight line for the width. The profile model is a Gaussian that follows
+    them. A star too faint to trace keeps the constant profile. A Gaussian is
+    close to a real star but not exact, so the outlier test allows a 5% model
+    error (``SLIT_MODEL_ERROR``); otherwise the core of a bright star, at peak
+    S/N ~10^4, is rejected. The share of each object's core pixels (within two
+    sigma of the trace) that were rejected is recorded as the spectrum's
+    ``core_rejected`` and summarized per setup. A profile that misses the star
+    rejects most of its core, and its spectrum is then far noisier than a
+    boxcar sum.
 11. **Stacks.** Science exposures of one field are grouped without headers: same
     apertures, and a rank correlation above 0.8 of their per-aperture median
     fluxes. Each group is combined per aperture (inverse-variance weighted, with

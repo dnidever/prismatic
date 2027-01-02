@@ -41,6 +41,7 @@ import sys
 import time
 import json
 import numpy as np
+from scipy.optimize import curve_fit
 
 from ..io import read_frames, Frame, assemble_frames, split_detectors
 from ..detector import (find_overscan, subtract_overscan, read_noise, measure_gain,
@@ -199,6 +200,14 @@ class Reduction:
                            'FWHM {:.2f} A, {:d} apertures'.format(
                                res['R_median'], res['R_p16'], res['R_p84'], res['fwhm_A_median'],
                                res['napertures']))
+            names = [f.name for f in self.frames]
+            cr = [sp.meta.get('core_rejected') for i in s.get('science', []) + s.get('standard', [])
+                  if i < len(names) for sp in getattr(self.spectra.get(names[i]), 'spectra', [])]
+            cr = np.array([v for v in cr if v is not None and np.isfinite(v)])
+            if cr.size:
+                out.append('           extraction: {:.1%} of object core pixels rejected '
+                           '(median; 90th percentile {:.1%}, {:d} spectra)'.format(
+                               np.median(cr), np.percentile(cr, 90), cr.size))
             sk = [v for v in self.sky_lsf.values() if v.get('setup') == k and v['nlines'] > 0]
             if sk:
                 rr = np.array([v['ratio'] for v in sk])
@@ -265,8 +274,14 @@ class Reduction:
                 if e is not None and isinstance(e['decision'], list) and len(e['decision']) == 2:
                     lo.append(min(e['decision']))
                     hi.append(max(e['decision']))
+            # extraction quality: rejected share of the objects' cores
+            cr = [sp.meta.get('core_rejected') for i in s.get('science', []) + s.get('standard', [])
+                  for sp in getattr(self.spectra.get(names[i]), 'spectra', [])]
+            cr = [v for v in cr if v is not None and np.isfinite(v)]
             m['setups'].append({
                 'kind': s.get('kind'), 'napertures': 0 if aps is None else len(aps),
+                'core_rejected': None if not cr else
+                {'median': float(np.median(cr)), 'p90': float(np.percentile(cr, 90)), 'n': len(cr)},
                 'nsolutions': len(sols), 'nreliable': len(rel),
                 'wave_range': [float(min(lo)), float(max(hi))] if lo else None,
                 'resolution': None if not s.get('resolution') else
@@ -908,6 +923,9 @@ def _measure_resolution(s, aex, log, tag):
 #: spread evenly through the night (the check takes ~25 s a frame on
 #: line-rich infrared spectra such as FIRE's, and a sample is enough).
 SKY_MAXFRAMES = 10
+#: Fractional profile-model error allowed in the outlier test of slit
+#: objects: a Gaussian is close to a star but not exact (see _extract_slits).
+SLIT_MODEL_ERROR = 0.05
 
 
 def _check_sky_lines(R, s, k, jobs, names, log, maxframes=SKY_MAXFRAMES):
@@ -1423,7 +1441,11 @@ def _extract_slits(im, err, aps, log, name, nsig=5.0, illum=None, floor=0.02):
     sky level is the profile's median, or in a short profile (fewer than
     20 bins, such as an echelle order ~10 px wide that a bright star
     fills) its 20th percentile.  The object is the highest peak above the
-    sky if it stands `nsig` noise units above it.  The noise is the
+    sky if it stands `nsig` noise units above it; in long profiles, peaks
+    within max(6, 3% of the width) pixels of the slit's ends are ignored,
+    and in profiles of 60 or more pixels the star is found after a running
+    median over 31 pixels is subtracted (what the flat leaves near the
+    ends of a long slit is broad, a star is narrow).  The noise is the
     largest of the pixel errors of the profile's bins, a systematic floor
     of `floor` times the sky level (what is left of the slit illumination
     and of flat-field errors), and, in long profiles, the profile's
@@ -1474,9 +1496,15 @@ def _extract_slits(im, err, aps, log, name, nsig=5.0, illum=None, floor=0.02):
             p, e = p/lv, e/lv
         profs[j] = (u, p, e)
 
-    def detect(u, q, sig, width):
-        """Center and sigma of the highest peak, or None below threshold."""
-        k = int(np.argmax(q))
+    def detect(u, q, sig, width, margin=0.0):
+        """Center and sigma of the highest peak, or None below threshold.
+
+        Peaks within `margin` of either end of the profile are ignored.
+        """
+        inner = (u >= u.min() + margin) & (u <= u.max() - margin)
+        if not inner.any():
+            return None, 0.0
+        k = int(np.where(inner)[0][np.argmax(q[inner])])
         if not sig > 0 or q[k] < nsig*sig:
             return None, float(q[k]/max(sig, 1e-9))
         # Gaussian center and width from the moments near the peak
@@ -1492,12 +1520,26 @@ def _extract_slits(im, err, aps, log, name, nsig=5.0, illum=None, floor=0.02):
         long_ = len(p) >= 20
         sky = float(np.median(p) if long_ else np.percentile(p, 20))
         q = p - sky
+        if len(p) >= 60:
+            # a long slit: find the star on the profile with its broad
+            # shape removed (a running median over 31 pixels).  What the
+            # flat leaves along a long slit is broad (a ramp of 35 counts
+            # on a sky of 140 on SMARTS) and can be brighter than a faint
+            # star, and it would inflate the profile's scatter used as the
+            # noise below; the star itself is narrow
+            from scipy.ndimage import median_filter
+            q = q - median_filter(q, size=31, mode='nearest')
         sig = max(float(np.median(e)), floor*abs(sky))
         if long_:
             sig = max(sig, 1.4826*float(np.median(np.abs(q - np.median(q)))))
         qs[j] = (u, q, sig)
         skies[j] = sky
-        found[j], snr[j] = detect(u, q, sig, width[j])
+        # a long slit's last few pixels: the flat and the night sky light
+        # them differently, so dividing by the flat leaves spikes there
+        # that can outshine a faint star (SMARTS: the 'star' was found
+        # 4 px from the slit's end in 24 of 80 frames)
+        found[j], snr[j] = detect(u, q, sig, width[j],
+                                  margin=max(6.0, 0.03*width[j]) if long_ else 0.0)
     # echelle: one star, the same place along the slit in every order
     orders = [getattr(aps[j], 'meta', None) or {} for j in profs]
     stacked = None
@@ -1535,11 +1577,21 @@ def _extract_slits(im, err, aps, log, name, nsig=5.0, illum=None, floor=0.02):
             log.add('objects', '{:s}/ap{:d}'.format(name, j), 'none', evidence={'peak_snr': snr[j]})
             continue
         c, sg = obj
-        o = Aperture(ap.centerline, profile=GaussianProfile(sg, center=c), lower=ap.lower,
+        center, sigma, tr = c, sg, None
+        if src == 'slit':
+            # a star's trace drifts along a long slit (and its width changes
+            # with wavelength): follow it, or the fixed profile misses the
+            # core and the outlier rejection throws the core away
+            tr = _trace_slit_object(im, ap, c, sg, err=err)
+            if tr is not None:
+                center, sigma = tr['center'], tr['sigma']
+        o = Aperture(ap.centerline, profile=GaussianProfile(sigma, center=center), lower=ap.lower,
                      upper=ap.upper, tilt=ap.tilt, wavelength=ap.wavelength, id=ap.id, kind='object')
         objs.append(o)
-        log.add('objects', '{:s}/ap{:d}'.format(name, j), {'u': c, 'sigma': sg},
-                evidence={'peak_snr': snr[j], 'from': src})
+        ev = {'peak_snr': snr[j], 'from': src}
+        if tr is not None:
+            ev.update({k: v for k, v in tr.items() if k not in ('center', 'sigma')})
+        log.add('objects', '{:s}/ap{:d}'.format(name, j), {'u': c, 'sigma': sg}, evidence=ev)
     if not objs:
         # no object anywhere: the boxcar spectra are of the sky (the moon's
         # solar spectrum on a bright night), marked so no one takes them
@@ -1549,14 +1601,202 @@ def _extract_slits(im, err, aps, log, name, nsig=5.0, illum=None, floor=0.02):
             sp.meta['sky_fiber'] = True
         log.add('objects', name, 'no object in any slit: sky spectra', evidence={'slits': len(profs)})
         return ex
-    return extract(im, objs, err=err, method='optimal', sky=True)
+    # a Gaussian is close to a real star's profile but not exact: allow 5%
+    # model error in the outlier test, or bright stars lose their cores
+    # (SMARTS standards at peak S/N ~10^4 had 25-47% rejected)
+    ex = extract(im, objs, err=err, method='optimal', sky=True, model_error=SLIT_MODEL_ERROR)
+    for sp, o in zip(ex.spectra, objs):
+        sp.meta['core_rejected'] = _core_rejected(ex.rejected, o, im.shape)
+    return ex
+
+
+def _core_rejected(rejected, ap, shape):
+    """Fraction of an object's core pixels that the extraction rejected.
+
+    The core is the pixels within two profile sigmas of the object's
+    center.  Cosmic rays reject a few; a profile that misses the star (a
+    trace that drifts along the slit, a wrong width) rejects most of them,
+    and the spectrum becomes far noisier than a boxcar sum.
+
+    Parameters
+    ----------
+    rejected : numpy.ndarray of bool
+        The extraction's rejected-pixel image.
+    ap : Aperture
+        The object aperture (with a GaussianProfile).
+    shape : tuple of int
+        Image shape.
+
+    Returns
+    -------
+    float
+        The fraction (NaN if the aperture has no core pixels).
+    """
+    fp = ap.footprint(shape)
+    if len(fp) == 0:
+        return float('nan')
+    prof = ap.profile
+    c = np.asarray(prof.center(fp.s), float)
+    sg = np.asarray(prof.sigma(fp.s), float)
+    core = np.abs(fp.u - c) <= 2*sg
+    if not core.any():
+        return float('nan')
+    return float(np.mean(rejected[fp.iy[core], fp.ix[core]]))
+
+
+def _trace_slit_object(im, ap, c, sg, err=None, nblock=16, snrmin=5.0, deg=3):
+    """Follow a star's position and width along a slit.
+
+    Along a long slit the star's trace is seldom parallel to the slit
+    (distortion, atmospheric dispersion), and the seeing width changes with
+    wavelength.  The median profile over the whole slit gives only their
+    averages, which can miss the core by a few pixels at the spectrum's
+    ends.  Here the profile is measured in blocks along the slit and smooth
+    functions are fitted to the blocks' centers and widths.
+
+    Parameters
+    ----------
+    im : numpy.ndarray
+        The image.
+    ap : Aperture
+        The slit.
+    c, sg : float
+        Center (u) and Gaussian sigma (pixels) of the star from the median
+        profile.
+    err : numpy.ndarray, optional
+        Error image (for the blocks' noise).  Default None: the scatter of
+        the profile's sky.
+    nblock : int, optional
+        Number of blocks along the slit.  Default 16.
+    snrmin : float, optional
+        Peak signal-to-noise a block needs to be used.  Default 5.
+    deg : int, optional
+        Polynomial degree of the fitted center; the width gets at most 2.
+        Default 3.
+
+    Returns
+    -------
+    dict or None
+        ``center`` and ``sigma`` (SmoothFunction of s), ``drift`` (range of
+        the center, pixels), ``sigma_range`` and ``nblocks``; None when
+        fewer than 4 blocks are bright enough (then the constant profile is
+        kept).
+    """
+    from ..aperture.functions import SmoothFunction
+    fp = ap.footprint(im.shape)
+    if len(fp) == 0:
+        return None
+    lo, hi = ap.extent(fp.s)
+    inside = (fp.u > lo + 1) & (fp.u < hi - 1) & (fp.s > 0) & (fp.s < ap.length)
+    if inside.sum() < 50:
+        return None
+    u, s = fp.u[inside], fp.s[inside]
+    v = im[fp.iy[inside], fp.ix[inside]]
+    ev = None if err is None else np.asarray(err)[fp.iy[inside], fp.ix[inside]]
+    width = float(ap.upper(0.0) - ap.lower(0.0))
+    reach = max(4*sg, 4.0) + 8.0          # room for a drift of several pixels
+    edges = np.linspace(0.0, ap.length, nblock + 1)
+    sb, cb, gb, wb = [], [], [], []
+    for b in range(nblock):
+        sel = (s >= edges[b]) & (s < edges[b+1])
+        if sel.sum() < 50:
+            continue
+        ub, vb = u[sel], v[sel]
+        bins = np.arange(np.floor(ub.min()) - 0.5, np.ceil(ub.max()) + 1.5, 1.0)  # as _slit_profile
+        k = np.digitize(ub, bins) - 1
+        uc, pc = [], []
+        for i in range(bins.size - 1):
+            m = k == i
+            if m.sum() >= 3:
+                uc.append(float(np.mean(ub[m])))      # mean pixel u (see _slit_profile)
+                pc.append(np.median(vb[m]))
+        if len(uc) < 5:
+            continue
+        uc, pc = np.array(uc), np.array(pc)
+        far = np.abs(uc - c) > reach
+        sky = np.median(pc[far]) if far.sum() >= 3 else np.percentile(pc, 20)
+        q = pc - sky
+        if ev is not None:
+            ee = ev[sel]
+            ee = ee[np.isfinite(ee) & (ee > 0)]
+            npb = sel.sum()/max(len(uc), 1)          # pixels per u bin
+            noise = 1.2533*np.median(ee)/np.sqrt(npb) if ee.size else np.inf
+        else:
+            noise = 1.4826*np.median(np.abs(q[far] - np.median(q[far]))) if far.sum() >= 3 else np.inf
+        near = np.abs(uc - c) <= reach
+        if not near.any():
+            continue
+        kp = np.where(near)[0][np.argmax(q[near])]
+        if not np.isfinite(noise) or q[kp] < snrmin*noise or q[kp] <= 0:
+            continue
+        noise = max(noise, 1e-9*q[kp])            # a noise-free image
+        # moments around the peak, twice (the second around the first centroid)
+        cc = uc[kp]
+        for _ in range(2):
+            w = (np.abs(uc - cc) <= max(4*sg, 3.0)) & (q > 0)
+            if w.sum() < 2:
+                break
+            cc = float(np.sum(uc[w]*q[w])/np.sum(q[w]))
+        if w.sum() < 2:
+            continue
+        sgb = float(np.sqrt(max(np.sum((uc[w] - cc)**2*q[w])/np.sum(q[w]) - 1/12, 0.3)))
+        # refine with a least-squares Gaussian: the moments keep only the
+        # positive noise in the wings, which widens faint stars
+        fw = np.abs(uc - cc) <= max(5*sgb, 4.0)
+        if fw.sum() >= 5:
+            try:
+                pg, _ = curve_fit(lambda x, a, m, s: a*np.exp(-0.5*((x - m)/s)**2),
+                                  uc[fw], q[fw], p0=(q[kp], cc, sgb), maxfev=200)
+                if abs(pg[1] - cc) < 2*sgb and 0.3 < abs(pg[2]) < 3*sgb:
+                    # a pixel-integrated Gaussian is wider by 1/12 in variance
+                    cc, sgb = float(pg[1]), float(np.sqrt(max(pg[2]**2 - 1/12, 0.09)))
+            except (RuntimeError, ValueError):
+                pass
+        sb.append(0.5*(edges[b] + edges[b+1]))
+        cb.append(cc)
+        gb.append(sgb)
+        wb.append(q[kp]/noise)
+    if len(sb) < 4:
+        return None
+    sb, cb, gb, wb = map(np.asarray, (sb, cb, gb, wb))
+    dom = (0.0, float(ap.length))
+    keep = np.ones(sb.size, bool)
+    for _ in range(2):       # fit, drop blocks far off the curve, refit
+        fc = SmoothFunction.fit(sb[keep], cb[keep], deg=min(deg, keep.sum() - 2), domain=dom)
+        r = cb - fc(sb)
+        mad = 1.4826*np.median(np.abs(r[keep]))
+        keep = np.abs(r) <= max(4*mad, 0.3)
+        if keep.sum() < 4:
+            return None
+    fc = SmoothFunction.fit(sb[keep], cb[keep], deg=min(deg, keep.sum() - 2), domain=dom)
+    # the width: a straight line in s (seeing changes slowly with
+    # wavelength), after dropping blocks far from the median; a profile
+    # that is too wide biases the optimal flux high (10% for 2.0 against
+    # a true 1.6), so outlying blocks must not pull it
+    gk = np.clip(gb[keep], 0.6, 0.25*width)
+    sk_ = sb[keep]
+    gmed = float(np.median(gk))
+    gmad = max(1.4826*float(np.median(np.abs(gk - gmed))), 0.03*gmed)
+    ok = np.abs(gk - gmed) <= 3*gmad
+    if ok.sum() < 4:
+        ok = np.ones(gk.size, bool)
+    fs = SmoothFunction.fit(sk_[ok], gk[ok], deg=min(1, ok.sum() - 2), domain=dom)
+    # keep the fitted width near the measured values (no wild extrapolation)
+    sg_grid = fs(np.linspace(0, ap.length, 50))
+    if np.any(sg_grid < 0.8*gk[ok].min()) or np.any(sg_grid > 1.2*gk[ok].max()):
+        fs = SmoothFunction.constant(float(np.median(gk[ok])))
+    gfit = gk[ok]
+    cg = fc(np.linspace(0, ap.length, 50))
+    return {'center': fc, 'sigma': fs, 'drift': float(cg.max() - cg.min()),
+            'sigma_range': [float(gfit.min()), float(gfit.max())], 'nblocks': int(keep.sum())}
 
 
 def _slit_profile(im, ap, du=1.0, err=None):
     """Median profile across a slit (in u), from the pixels inside it.
 
     Pixels more than 1 pixel inside the slit edges are binned in `u`;
-    bins with fewer than 10 pixels are dropped.
+    bins with fewer than 10 pixels are dropped.  Each bin's position is the
+    mean u of its pixels.
 
     Parameters
     ----------
@@ -1588,14 +1828,20 @@ def _slit_profile(im, ap, du=1.0, err=None):
     u = fp.u[inside]
     v = im[fp.iy[inside], fp.ix[inside]]
     ev = None if err is None else np.asarray(err)[fp.iy[inside], fp.ix[inside]]
-    bins = np.arange(np.floor(u.min()), np.ceil(u.max()) + du, du)
+    # bin edges half a bin off the whole numbers: pixel u values are whole
+    # numbers up to rounding (-1e-14, 0, 1e-14), which edges on the whole
+    # numbers would split between two bins
+    bins = np.arange(np.floor(u.min()) - 0.5*du, np.ceil(u.max()) + 1.5*du, du)
     k = np.digitize(u, bins) - 1
     uc, pc, ec = [], [], []
     for b in range(bins.size - 1):
         sel = k == b
         if sel.sum() < 10:
             continue
-        uc.append(0.5*(bins[b] + bins[b+1]))
+        # the bin's position is the mean u of its pixels, not the bin's
+        # middle: pixels sit at whole-number u, so the middle is half a
+        # pixel off for du = 1
+        uc.append(float(np.mean(u[sel])))
         pc.append(np.median(v[sel]))
         if ev is not None:
             ee = ev[sel]

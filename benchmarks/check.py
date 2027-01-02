@@ -34,6 +34,9 @@ main : dict
     The setup with the most science frames must have: ``kind`` (str),
     ``napertures`` ([min, max]), ``nreliable_min`` (int),
     ``wave_within`` ([lo, hi]: all reliable wavelengths inside this range),
+    ``max_core_rejected`` (float: the median share of object core pixels
+    the slit extraction may reject; a profile that misses the star
+    rejects most of them),
     ``min_frames`` (frame kind -> minimum number of frames, where the kind
     may join kinds with ``+``, e.g. ``"science+standard"``).
 min_stars : dict
@@ -183,6 +186,12 @@ def check_night(exp, summary):
                 wr = s.get('wave_range')
                 res.append(('main wavelengths in [{:g}, {:g}]'.format(lo, hi),
                             wr is not None and lo <= wr[0] and wr[1] <= hi, str(wr)))
+            if 'max_core_rejected' in m:
+                cr = s.get('core_rejected')
+                res.append(('main core rejected <= {:.0%}'.format(m['max_core_rejected']),
+                            cr is not None and cr['median'] <= m['max_core_rejected'],
+                            'none measured' if cr is None else
+                            '{:.1%} (p90 {:.1%}, {:d} spectra)'.format(cr['median'], cr['p90'], cr['n'])))
             for kinds, nmin in m.get('min_frames', {}).items():
                 n = sum(len(s.get(k, [])) for k in kinds.split('+'))
                 res.append(('main {:s} >= {:d}'.format(kinds, nmin), n >= nmin, str(n)))

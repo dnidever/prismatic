@@ -113,7 +113,7 @@ def aperture_groups(components, joint=True):
 
 def solve(data, ivar, components, lengths, joint=True, weighting='ivar',
           tile=128, margin=16, maxap=12, apmargin=2, reject=True, nsigma=5.0,
-          niter=3, ridge=1e-10):
+          niter=3, ridge=1e-10, model_error=0.0):
     """Solve for all unknowns.
 
     Parameters
@@ -149,6 +149,13 @@ def solve(data, ivar, components, lengths, joint=True, weighting='ivar',
         Rejection threshold, in sigma.  Default is 5.0.
     niter : int, optional
         Maximum number of rejection iterations.  Default is 3.
+    model_error : float, optional
+        Fractional error of the model itself, added in quadrature to each
+        pixel's noise when testing for outliers: a pixel is rejected if
+        ``|data - model| > nsigma*sqrt(1/ivar + (model_error*model)**2)``.
+        A profile that is close but not exact (a Gaussian for a real star)
+        leaves residuals of a few percent, which at high S/N are many times
+        the noise and would reject the star's core.  Default 0.0.
     ridge : float, optional
         Ridge term added to the diagonal of the normal matrix, relative to
         its mean diagonal.  Default is 1e-10.
@@ -207,7 +214,8 @@ def solve(data, ivar, components, lengths, joint=True, weighting='ivar',
                 t1 = (it+1)*tf if it < nt-1 else 1.0+1e-12
                 _solve_tile(d, iv, rejected, components, offsets, bycomp,
                             core_aps, ext_aps, near, t0, t1, mf, wf, x, var, done,
-                            weighting, reject, nsigma, niter, ridge)
+                            weighting, reject, nsigma, niter, ridge,
+                            model_error=model_error)
                 ntiles += 1
 
     model = np.zeros(d.size)
@@ -225,7 +233,7 @@ def solve(data, ivar, components, lengths, joint=True, weighting='ivar',
 
 def _solve_tile(d, iv, rejected, components, offsets, bycomp, core_aps, ext_aps,
                 near, t0, t1, mf, wf, x, var, done, weighting, reject, nsigma,
-                niter, ridge, dense_max=400):
+                niter, ridge, dense_max=400, model_error=0.0):
     """Solve one tile and store the results of its core unknowns.
 
     Selects the entries of the extended apertures within the tile plus its
@@ -278,6 +286,9 @@ def _solve_tile(d, iv, rejected, components, offsets, bycomp, core_aps, ext_aps,
     dense_max : int, optional
         Systems with more unknowns than this are solved with a sparse LU
         factorization instead of a dense Cholesky.  Default 400.
+    model_error : float, optional
+        Fractional model error in the outlier test (see :func:`solve`).
+        Default 0.0.
 
     Returns
     -------
@@ -363,7 +374,12 @@ def _solve_tile(d, iv, rejected, components, offsets, bycomp, core_aps, ext_aps,
         if not reject or iteration == niter:
             break
         model = A @ xt
-        chi = np.abs(dd-model)*np.sqrt(ivr)
+        if model_error > 0:
+            with np.errstate(divide='ignore'):
+                vtot = np.where(ivr > 0, 1.0/ivr, np.inf) + (model_error*model)**2
+            chi = np.abs(dd-model)/np.sqrt(vtot)
+        else:
+            chi = np.abs(dd-model)*np.sqrt(ivr)
         new = good & (chi > nsigma)
         if not np.any(new):
             break

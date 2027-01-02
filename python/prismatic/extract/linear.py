@@ -370,7 +370,7 @@ def _as_apertureset(apertures, shape):
 def extract(image, apertures, err=None, ivar=None, mask=None, method='joint',
             ds=None, order=0, oversample=5, sky=False, skypad=0.0, sky_bkspace=1.0,
             sky_udeg=0, window=None, reject=None, nsigma=5.0, niter=3,
-            tile=128, margin=16, maxap=12, components=None):
+            tile=128, margin=16, maxap=12, components=None, model_error=0.0):
     """Extract spectra from an image.
 
     Parameters
@@ -419,6 +419,11 @@ def extract(image, apertures, err=None, ivar=None, mask=None, method='joint',
         Rejection threshold, in sigma.  Default is 5.0.
     niter : int, optional
         Maximum number of rejection iterations.  Default is 3.
+    model_error : float, optional
+        Fractional error of the profile model, added in quadrature to the
+        noise in the outlier test (see :func:`prismatic.extract.solve.solve`).
+        Use a few percent when the profile is an approximation (a Gaussian
+        for a real star) and the S/N is high.  Default 0.0.
     tile : int, optional
         Solver tile size in samples (see :func:`prismatic.extract.solve.solve`).
         Default is 128.
@@ -484,7 +489,7 @@ def extract(image, apertures, err=None, ivar=None, mask=None, method='joint',
 
     res = solve(im, ivar, comps, lengths, joint=(method == 'joint'), weighting='ivar',
                 tile=tile, margin=margin, maxap=maxap, reject=reject,
-                nsigma=nsigma, niter=niter)
+                nsigma=nsigma, niter=niter, model_error=model_error)
 
     rejected = res['rejected'].reshape(shape)
     spectra = []
@@ -516,8 +521,8 @@ def extract(image, apertures, err=None, ivar=None, mask=None, method='joint',
     model = res['model'].reshape(shape)
     settings = dict(ds=ds, order=order, oversample=oversample, sky=sky, skypad=skypad,
                     sky_bkspace=sky_bkspace, sky_udeg=sky_udeg, reject=reject,
-                    nsigma=nsigma, tile=tile, margin=margin, maxap=maxap,
-                    ntiles=res['ntiles'])
+                    nsigma=nsigma, model_error=model_error, tile=tile, margin=margin,
+                    maxap=maxap, ntiles=res['ntiles'])
     out = Extraction(spectra, model, im-model, rejected, ivar, method, settings)
     out.components = comps
     return out

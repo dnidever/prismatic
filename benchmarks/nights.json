@@ -109,7 +109,7 @@
   "_note": "Magellan FIRE echelle, ut131223 afternoon calibrations + 4 RV-standard frames (HD219509 0114/0115, HD24331 0117/0118); NIST ThAr",
   "raw": "fire_ut131223/sub/raw",
   "linelists": [
-   "fire_ut131223/thar_nir_nist.txt"
+   "fire_ut131223/thar_nir_arth600.txt"
   ],
   "types": {
    "fire_00(8[89]|9[0-9])|fire_0100": "flat",
@@ -177,7 +177,7 @@
   "_note": "The whole FIRE night: 100 frames, about 49 MC-halo giants, telluric A stars, twilights, 3 RV standards. 13 frames once counted as science are 10.6 s ThAr arcs (header Arc) between the science exposures, typed arc since 2027-01-01: science+standard >= 40",
   "raw": "fire_ut131223/raw",
   "linelists": [
-   "fire_ut131223/thar_nir_nist.txt"
+   "fire_ut131223/thar_nir_arth600.txt"
   ],
   "types": {
    "fire_00(8[89]|9[0-9])|fire_0100": "flat",
@@ -274,7 +274,8 @@
    "min_frames": {
     "arc": 20,
     "science+standard": 75
-   }
+   },
+   "max_core_rejected": 0.02
   },
   "max_minutes": 30
  }
