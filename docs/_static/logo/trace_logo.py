@@ -17,6 +17,9 @@ transparent background:
     The same with a white wordmark (for dark backgrounds).
 ``prismatic_icon``
     The graphic alone, without the wordmark (icons and the favicon).
+``prismatic_banner``, ``prismatic_banner_dark``
+    The wordmark to the right of the graphic, with a navy or white
+    wordmark (README and docs front page; a new name, so caches show it at once).
 
 The earlier hexagon logo is kept in ``drafts/hexagon/``.
 
@@ -70,7 +73,7 @@ def label_pixels(img):
 
 
 def smooth_curves(contours, tol=0.35):
-    """Simplify contours and build closed Catmull-Rom Bezier curves.
+    """Simplify contours and build closed, smooth Bezier curves.
 
     Parameters
     ----------
@@ -92,10 +95,24 @@ def smooth_curves(contours, tol=0.35):
             continue
         p = c[:, ::-1]           # (row, col) -> (x, y)
         n = len(p)
+        # Unit tangent at each vertex (direction from the previous vertex to
+        # the next); zero at sharp corners, so corners stay crisp.
+        tan = np.zeros_like(p)
+        for i in range(n):
+            a = p[i] - p[i-1]
+            b = p[(i+1) % n] - p[i]
+            la, lb = np.hypot(*a), np.hypot(*b)
+            if la == 0 or lb == 0 or np.dot(a, b) / (la * lb) < np.cos(np.radians(55)):
+                continue
+            d = p[(i+1) % n] - p[i-1]
+            tan[i] = d / np.hypot(*d)
         segs = []
         for i in range(n):
-            p0, p1, p2, p3 = p[i-1], p[i], p[(i+1) % n], p[(i+2) % n]
-            segs.append((p1, p1 + (p2 - p0) / 6.0, p2 - (p3 - p1) / 6.0, p2))
+            j = (i + 1) % n
+            L = np.hypot(*(p[j] - p[i])) / 3.0
+            # handles scaled by this segment's own length: no overshoot
+            # where a long edge meets a short one
+            segs.append((p[i], p[i] + tan[i] * L, p[j] - tan[j] * L, p[j]))
         curves.append(segs)
     return curves
 
@@ -145,6 +162,27 @@ def trace(mask, sigma=0.9, min_len=12):
     f = ndimage.gaussian_filter(np.pad(mask, 2).astype(float), sigma)
     cs = [c - 2 for c in measure.find_contours(f, 0.5) if len(c) >= min_len]
     return smooth_curves(cs)
+
+
+def transform(curves, scale, dx, dy):
+    """Scale and shift Bezier curves: ``p -> p * scale + (dx, dy)``.
+
+    Parameters
+    ----------
+    curves : list of list of tuple
+        Closed cubic curves (see `smooth_curves`).
+    scale : float
+        Scale factor.
+    dx, dy : float
+        Shift after scaling, source-image pixels.
+
+    Returns
+    -------
+    list of list of tuple
+        The moved curves.
+    """
+    off = np.array([dx, dy])
+    return [[tuple(np.asarray(p) * scale + off for p in seg) for seg in segs] for segs in curves]
 
 
 def rasterize(layers, box, width, oversample=4):
@@ -225,6 +263,19 @@ def build():
     full = box(rank >= 0, 30)
     write('prismatic_logo', layers + [(NAVY, text)], full, 960)
     write('prismatic_logo_dark', layers + [(WHITE, text)], full, 960)
+
+    # Banner: the wordmark to the right of the graphic, its letters 40% of
+    # the graphic's height and centered on it (like the earlier hexagon logo).
+    gx0, gy0, gw, gh = box(rank_g >= 0, 0)
+    tm = (rank == len(RINGS) - 1) & ~graphic
+    tx0, ty0, tw, th = box(tm, 0)
+    sc = 0.40 * gh / th
+    dx = gx0 + gw + 0.12 * gh - tx0 * sc
+    dy = gy0 + gh / 2 - (ty0 + th / 2) * sc
+    wide = transform(text, sc, dx, dy)
+    bbox = (gx0 - 20, gy0 - 20, (tx0 + tw) * sc + dx - gx0 + 40, gh + 40)
+    write('prismatic_banner', layers + [(NAVY, wide)], bbox, 1980)
+    write('prismatic_banner_dark', layers + [(WHITE, wide)], bbox, 1980)
     # the icon gets a square box, centered on the graphic, for favicons
     x0, y0, w, h = box(rank_g >= 0, 20)
     s = max(w, h)
