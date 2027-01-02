@@ -557,8 +557,10 @@ def fit_stars(spectra, lsf=None, header=None, frame=None, air=True, snrmin=3.0,
         flux = np.where(good, flux, 0.0)
         coefs, src = _lsf_sigma_coefs(sp, lsf, k)
         row['lsf_from'] = src
-        jobs.append((k, (wave[order], flux[order], err[order], bad[order], coefs, bc, air, None,
-                         models is not None)))
+        args = (wave[order], flux[order], err[order], bad[order], coefs, bc, air, None)
+        if models is not None:
+            args = args + (True,)       # keep the model spectra (only when asked)
+        jobs.append((k, args))
     if nproc > 1 and len(jobs) > 1:
         from multiprocessing import get_context
         with get_context('spawn').Pool(nproc) as pool:
